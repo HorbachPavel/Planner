@@ -16,6 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { DragEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { defaultTab, tabResetAfterMs } from "@/lib/defaultTab";
 import { formatCompletedAt, sortByCompletedAtDesc } from "@/lib/doneTasks";
 import { applyNoteEnter, prefixFirstNoteLine } from "@/lib/noteList";
 import { nextTaskFlagColor } from "@/lib/taskFlags";
@@ -72,7 +73,21 @@ export function Dashboard() {
   const planner = usePlanner();
   // The lists live in PlannerProvider and update instantly after every change.
   const { tasks, people, saving, offline, saveError, clearSaveError, load } = planner;
-  const [tab, setTab] = useState<Tab>("work");
+  const [tab, setTab] = useState<Tab>(() => defaultTab());
+  // After a long break the tab is picked again, as if the app was just opened.
+  useEffect(() => {
+    let hiddenAt: number | null = null;
+    function onVisibility() {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+      } else if (hiddenAt !== null) {
+        if (Date.now() - hiddenAt >= tabResetAfterMs) setTab(defaultTab());
+        hiddenAt = null;
+      }
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
