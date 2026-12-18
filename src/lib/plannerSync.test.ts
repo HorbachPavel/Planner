@@ -14,11 +14,18 @@ function listWith(...titles: string[]): PlannerDocument {
 
 function setup(server: PlannerDocument | null) {
   const writes: PlannerChanges[] = [];
-  const fake = { server, online: true, failWrites: false, emit: (() => {}) as (snapshot: RemoteSnapshot) => void };
-  let state: SyncState = { document: emptyDocument(), saving: false, saveError: "" };
+  const fake = {
+    server,
+    online: true,
+    failWrites: false,
+    emit: (() => {}) as (snapshot: RemoteSnapshot) => void,
+    fail: (() => {}) as (error: unknown) => void,
+  };
+  let state: SyncState = { document: emptyDocument(), saving: false, saveError: "", offline: true };
   const sync = createPlannerSync({
-    subscribe: (onSnapshot) => {
+    subscribe: (onSnapshot, onError) => {
       fake.emit = onSnapshot;
+      fake.fail = onError;
       return () => {};
     },
     fetch: async () => {
@@ -108,6 +115,19 @@ describe("planner sync", () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(writes).toHaveLength(1);
     expect(writes[0].horizonRolloverDate).toBe("2026-11-25");
+  });
+
+  it("tells when the list on screen is only the copy on this device", async () => {
+    const { sync, fake, state } = setup(listWith("A"));
+    fake.emit({ document: listWith("A"), fromCache: true, hasPendingWrites: false });
+    expect(state().offline).toBe(true);
+    await sync.load();
+    expect(state().offline).toBe(false);
+    fake.fail(new Error("permission denied"));
+    expect(state().offline).toBe(true);
+    await vi.advanceTimersByTimeAsync(16000);
+    fake.emit({ document: listWith("A"), fromCache: false, hasPendingWrites: false });
+    expect(state().offline).toBe(false);
   });
 
   it("saves the moved date together with a change made without a connection", async () => {

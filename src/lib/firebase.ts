@@ -13,14 +13,18 @@ import {
   runTransaction,
   setDoc,
   terminate,
+  writeBatch,
   type DocumentData,
   type DocumentSnapshot,
   type Firestore,
 } from "firebase/firestore";
+import { expiredBackups, type BackupInfo } from "./backupPlan";
 import { forgetDeviceKey } from "./deviceKey";
 import { createDocumentCipher } from "./encryptedDocument";
+import { localDateKey } from "./localDate";
 import { isStoredKeys, type DataKey, type StoredKeys } from "./keys";
 import type { ItemChange, PlannerChanges } from "./plannerChanges";
+import type { PlannerDocument } from "./plannerDocument";
 import type { PlannerStore, RemoteSnapshot } from "./plannerSync";
 
 // These values are not secret. The data is protected by the rules in firestore.rules.
@@ -134,11 +138,65 @@ export function userStore(uid: string, dataKey: DataKey, onWrongKey: () => void)
       );
       return stop;
     },
-    fetch: async () => read(await getDocFromServer(reference)),
+    fetch: async () => {
+      const snapshot = await getDocFromServer(reference);
+      // The first time the list is seen on the server each day, keep a copy of it.
+      if (!snapshot.metadata.hasPendingWrites && !backupIndexOf(snapshot.data())[localDateKey()]) {
+        saveBackup(uid, snapshot.data(), localDateKey()).catch(() => undefined);
+      }
+      return read(snapshot);
+    },
     write: async (changes) => {
       const encrypted = writing.then(() => cipher.encrypt(changes));
       writing = encrypted.catch(() => undefined);
       await setDoc(reference, encodeChanges(await encrypted), { merge: true });
+    },
+  };
+}
+
+// Daily copies: users/{uid}/backups/{date}. A copy is the stored list as it is, so its texts stay encrypted.
+// The main list keeps a short index of the copies ("backupIndex"), so they can be listed without reading them.
+
+export type BackupEntry = BackupInfo & { id: string };
+
+function backupIndexOf(data: DocumentData | undefined): Record<string, BackupInfo> {
+  return (data?.backupIndex ?? {}) as Record<string, BackupInfo>;
+}
+
+async function saveBackup(uid: string, data: DocumentData | undefined, id: string): Promise<void> {
+  if (!data || !isStoredKeys(data.keys)) return;
+  const { db } = firebase();
+  const reference = doc(db, "users", uid);
+  const tasks = (data.tasks ?? {}) as Record<string, unknown>;
+  const people = (data.people ?? {}) as Record<string, unknown>;
+  const info: BackupInfo = { createdAt: new Date().toISOString(), tasks: Object.keys(tasks).length, people: Object.keys(people).length };
+  const index = { ...backupIndexOf(data), [id]: info };
+  const expired = expiredBackups(Object.keys(index));
+  const batch = writeBatch(db);
+  batch.set(doc(reference, "backups", id), { ...info, list: { version: 1, horizonRolloverDate: data.horizonRolloverDate ?? null, tasks, people } });
+  for (const old of expired) batch.delete(doc(reference, "backups", old));
+  batch.set(reference, { backupIndex: { [id]: info, ...Object.fromEntries(expired.map((old) => [old, deleteField()])) } }, { merge: true });
+  await batch.commit();
+}
+
+export function backupStore(uid: string, dataKey: DataKey) {
+  const { db } = firebase();
+  const reference = doc(db, "users", uid);
+  const cipher = createDocumentCipher(uid, dataKey);
+  return {
+    /** Newest first. */
+    async list(): Promise<BackupEntry[]> {
+      const index = backupIndexOf((await getDocFromServer(reference)).data());
+      return Object.entries(index).map(([id, info]) => ({ id, ...info })).sort((a, b) => b.id.localeCompare(a.id));
+    },
+    async read(id: string): Promise<PlannerDocument> {
+      const snapshot = await getDocFromServer(doc(reference, "backups", id));
+      if (!snapshot.exists()) throw new Error("This copy no longer exists.");
+      return cipher.decrypt(snapshot.data().list);
+    },
+    /** Keeps the list as it is now, before a copy replaces it. */
+    async saveCurrent(): Promise<void> {
+      await saveBackup(uid, (await getDocFromServer(reference)).data(), `${localDateKey()}-before-restore`);
     },
   };
 }

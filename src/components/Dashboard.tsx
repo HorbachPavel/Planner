@@ -41,6 +41,7 @@ const horizons: Array<[Horizon, string]> = [
 const deleteOption = "__delete";
 const peopleExpandedKey = "focusflow.peopleExpanded";
 const demoKey = "focusflow.demo";
+const offlineNoticeDelayMs = 5000;
 
 function readFlag(key: string): boolean {
   try {
@@ -70,11 +71,17 @@ const noChange = async () => {};
 export function Dashboard() {
   const planner = usePlanner();
   // The lists live in PlannerProvider and update instantly after every change.
-  const { tasks, people, saving, saveError, clearSaveError, load } = planner;
+  const { tasks, people, saving, offline, saveError, clearSaveError, load } = planner;
   const [tab, setTab] = useState<Tab>("work");
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState("");
   const [accountOpen, setAccountOpen] = useState(false);
+  // Right after opening, the copy on the device shows for a moment: warn only if it lasts.
+  const [showOffline, setShowOffline] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShowOffline(offline), offline ? offlineNoticeDelayMs : 0);
+    return () => window.clearTimeout(timer);
+  }, [offline]);
   const closeAccount = useCallback(() => setAccountOpen(false), []);
   // Demo mode blurs all personal text so the app can be shown to other people.
   const [demo, setDemo] = useState(() => readFlag(demoKey));
@@ -205,7 +212,11 @@ export function Dashboard() {
         </button>
       </footer>
       {accountOpen && <AccountPanel onClose={closeAccount} />}
-      {saving && <span className="saveStatus" role="status">Saving…</span>}
+      {showOffline ? (
+        <span className="saveStatus offlineStatus" role="status">
+          No connection: showing the copy on this device{saving ? ", changes will be sent later" : ""}
+        </span>
+      ) : saving && <span className="saveStatus" role="status">Saving…</span>}
       {(toast || saveError) && (
         <button className="toast" onClick={() => { setToast(""); clearSaveError(); }}>{toast || saveError}</button>
       )}

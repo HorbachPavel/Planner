@@ -24,10 +24,17 @@ export type PlannerStore = {
   write: (changes: PlannerChanges) => Promise<void>;
 };
 
-export type SyncState = { document: PlannerDocument; saving: boolean; saveError: string };
+export type SyncState = {
+  document: PlannerDocument;
+  saving: boolean;
+  saveError: string;
+  /** True while the list on screen is the copy on this device, not confirmed by the server. */
+  offline: boolean;
+};
 
 const saveDelayMs = 300;
 const retryDelayMs = 5000;
+const resubscribeDelayMs = 15000;
 
 export type PlannerSync = ReturnType<typeof createPlannerSync>;
 
@@ -42,6 +49,7 @@ export function createPlannerSync(store: PlannerStore, onState: (state: SyncStat
   let saveError = "";
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe: (() => void) | null = null;
+  let resubscribeTimer: ReturnType<typeof setTimeout> | null = null;
   let stopped = true;
 
   function isSaving() {
@@ -49,7 +57,7 @@ export function createPlannerSync(store: PlannerStore, onState: (state: SyncStat
   }
 
   function publish() {
-    if (!stopped) onState({ document: shown, saving: isSaving(), saveError });
+    if (!stopped) onState({ document: shown, saving: isSaving(), saveError, offline: !unsubscribe || !remote || remote.fromCache });
   }
 
   /** `fresh`: the list has just come from the server, so moved due dates may be saved. */
@@ -116,8 +124,15 @@ export function createPlannerSync(store: PlannerStore, onState: (state: SyncStat
     unsubscribe = store.subscribe(
       (snapshot) => receive(snapshot, false),
       () => {
-        // The subscription has ended; the next load() starts it again.
+        // The subscription has ended: try again a bit later (load() also starts it again).
         unsubscribe = null;
+        publish();
+        if (resubscribeTimer === null) {
+          resubscribeTimer = setTimeout(() => {
+            resubscribeTimer = null;
+            subscribe();
+          }, resubscribeDelayMs);
+        }
       },
     );
   }
@@ -130,6 +145,8 @@ export function createPlannerSync(store: PlannerStore, onState: (state: SyncStat
     stop() {
       flush();
       stopped = true;
+      if (resubscribeTimer !== null) clearTimeout(resubscribeTimer);
+      resubscribeTimer = null;
       unsubscribe?.();
       unsubscribe = null;
     },

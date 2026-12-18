@@ -4,7 +4,7 @@ import { onAuthStateChanged, type User } from "firebase/auth";
 import { ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { KeyGate } from "@/components/KeyGate";
 import { SignInForm } from "@/components/SignInForm";
-import { firebase, signOutAndClear, updateStoredKeys, userStore } from "@/lib/firebase";
+import { backupStore, firebase, signOutAndClear, updateStoredKeys, userStore, type BackupEntry } from "@/lib/firebase";
 import { withNewRecoveryCode, type DataKey } from "@/lib/keys";
 import { importDocument } from "@/lib/plannerChanges";
 import {
@@ -17,6 +17,7 @@ import {
   patchTask,
   reorderPeople,
   reorderTasks,
+  rollHorizons,
   viewPeople,
   viewTasks,
   type Horizon,
@@ -35,6 +36,8 @@ type PlannerClient = {
   people: StoredPerson[];
   /** True while there are changes that have not reached the server yet. */
   saving: boolean;
+  /** True while the list on screen is the copy on this device, not confirmed by the server. */
+  offline: boolean;
   /** Message of the last failed background save, or "" if everything is fine. */
   saveError: string;
   clearSaveError: () => void;
@@ -51,6 +54,10 @@ type PlannerClient = {
   exportDocument: () => PlannerDocument;
   /** Adds the items that are not in the list yet and returns how many were added. */
   importItems: (imported: PlannerDocument) => Promise<number>;
+  listBackups: () => Promise<BackupEntry[]>;
+  readBackup: (id: string) => Promise<PlannerDocument>;
+  /** Replaces the list with a copy; the list as it is now is kept as a copy first. */
+  restoreBackup: (backup: PlannerDocument) => Promise<void>;
   /** Creates a new recovery code; the previous one stops working. */
   newRecoveryCode: () => Promise<string>;
   signOut: () => Promise<void>;
@@ -101,8 +108,9 @@ function PlannerProvider({
   onWrongKey: () => void;
   children: ReactNode;
 }) {
-  const [state, setState] = useState<SyncState>({ document: emptyDocument(), saving: false, saveError: "" });
+  const [state, setState] = useState<SyncState>({ document: emptyDocument(), saving: false, saveError: "", offline: true });
   const [sync] = useState(() => createPlannerSync(userStore(user.uid, dataKey, onWrongKey), setState));
+  const [backups] = useState(() => backupStore(user.uid, dataKey));
 
   const client = useMemo(() => ({
     load: sync.load,
@@ -127,6 +135,13 @@ function PlannerProvider({
       });
       return added;
     },
+    listBackups: backups.list,
+    readBackup: backups.read,
+    restoreBackup: async (backup: PlannerDocument) => {
+      if (!sync.isReady()) throw new Error("The list is not loaded yet. Check the internet connection.");
+      await backups.saveCurrent();
+      await sync.change(() => rollHorizons(backup).document);
+    },
     newRecoveryCode: async () => {
       let code = "";
       await updateStoredKeys(user.uid, dataKey, async (keys) => {
@@ -144,7 +159,7 @@ function PlannerProvider({
       if (sync.isSaving() && !window.confirm("Some changes are not saved yet. Sign out and lose them?")) return;
       await signOutAndClear();
     },
-  }), [dataKey, sync, user.uid]);
+  }), [backups, dataKey, sync, user.uid]);
 
   useEffect(() => {
     sync.start();
@@ -181,8 +196,8 @@ function PlannerProvider({
   const people = useMemo(() => viewPeople(state.document), [state.document]);
 
   const value = useMemo<PlannerClient>(
-    () => ({ ...client, email: user.email ?? "", tasks, people, saving: state.saving, saveError: state.saveError, clearSaveError }),
-    [client, user.email, tasks, people, state.saving, state.saveError, clearSaveError],
+    () => ({ ...client, email: user.email ?? "", tasks, people, saving: state.saving, offline: state.offline, saveError: state.saveError, clearSaveError }),
+    [client, user.email, tasks, people, state.saving, state.offline, state.saveError, clearSaveError],
   );
 
   return <PlannerContext.Provider value={value}>{children}</PlannerContext.Provider>;

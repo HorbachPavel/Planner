@@ -1,7 +1,8 @@
 "use client";
 
-import { Download, KeyRound, LogOut, Upload, X } from "lucide-react";
+import { ArchiveRestore, Download, KeyRound, LogOut, Upload, X } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
+import { BackupsPanel } from "@/components/BackupsPanel";
 import { RecoveryCode } from "@/components/RecoveryCode";
 import { usePlanner } from "@/components/PlannerProvider";
 import { readGithubList } from "@/lib/githubImport";
@@ -35,6 +36,7 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [newCode, setNewCode] = useState("");
+  const [showBackups, setShowBackups] = useState(false);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -93,6 +95,16 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
     }
   }
 
+  if (showBackups) {
+    return (
+      <div className="accountOverlay" onClick={onClose}>
+        <section className="tokenCard accountCard" role="dialog" aria-modal="true" aria-label="Backups" onClick={(event) => event.stopPropagation()}>
+          <BackupsPanel onBack={() => setShowBackups(false)} onDone={onClose} />
+        </section>
+      </div>
+    );
+  }
+
   if (newCode) {
     return (
       <div className="accountOverlay">
@@ -112,6 +124,7 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
         </div>
         <p>{planner.email}</p>
         <button type="button" className="ghost" onClick={() => void exportFile()}><Download size={15} /> Export to file (not encrypted)</button>
+        <button type="button" className="ghost" onClick={() => setShowBackups(true)}><ArchiveRestore size={15} /> Backups</button>
         <button type="button" className="ghost" disabled={busy} onClick={() => void replaceRecoveryCode()}><KeyRound size={15} /> New recovery code</button>
         {importing ? (
           <form className="accountImport" onSubmit={importOldList}>

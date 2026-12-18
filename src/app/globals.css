@@ -139,6 +139,12 @@ button:disabled { opacity: .55; cursor: wait; }
 .accountImport { display: grid; gap: 12px; }
 .tokenCard h2 { margin: 0; font-size: 20px; }
 .recoveryCode { padding: 12px; border: 1px dashed var(--line); border-radius: 10px; background: var(--bg); font-size: 17px; line-height: 1.6; text-align: center; user-select: all; -webkit-user-select: all; }
+.offlineStatus { border-color: #e5c994; background: #fff4df; color: #8b642d; }
+.backupList { display: grid; gap: 6px; max-height: 45vh; overflow-y: auto; }
+.backupList button { display: flex; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: white; text-align: left; }
+.backupList button.active { border-color: var(--accent); background: var(--accent-soft); }
+.backupList small, .backupFacts { color: var(--muted); font-size: 13px; }
+.backupFacts ul { margin: 4px 0 0; padding-left: 18px; }
 .savedCheck { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .savedCheck input { width: 18px; height: 18px; }
 .compactBrand { display: flex; align-items: center; gap: 8px; }
@@ -334,6 +340,7 @@ button:disabled { opacity: .55; cursor: wait; }
 /* Demo mode: saved text is blurred (still there, just unreadable).
    The fields for typing a new task or card stay readable. */
 .demoMode .taskTitle,
+.demoMode .demoText,
 .demoMode .compactFocus strong,
 .demoMode .personName,
 .demoMode .personCard textarea { filter: blur(5px); }
