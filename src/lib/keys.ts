@@ -125,12 +125,12 @@ export async function open(key: CryptoKey, sealed: string, label: string): Promi
   ));
 }
 
-function toBase64(bytes: Bytes): string {
+export function toBase64(bytes: Bytes): string {
   let binary = "";
   bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
   return btoa(binary);
 }
 
-function fromBase64(value: string): Bytes {
+export function fromBase64(value: string): Bytes {
   return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
 }

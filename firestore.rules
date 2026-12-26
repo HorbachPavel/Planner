@@ -7,5 +7,14 @@ service cloud.firestore {
     match /users/{uid}/backups/{day} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
+    // Tasks from the Telegram bot. The bot can only add them; it can't read, change or delete anything.
+    // Replace PASTE_BOT_USER_UID with the UID of the bot's user (Authentication -> Users).
+    match /users/{uid}/inbox/{id} {
+      allow read, delete: if request.auth != null && request.auth.uid == uid;
+      allow create: if request.auth != null && request.auth.uid == 'PASTE_BOT_USER_UID'
+        && request.resource.data.keys().hasOnly(['data'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 40000;
+    }
   }
 }

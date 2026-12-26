@@ -72,7 +72,7 @@ const noChange = async () => {};
 export function Dashboard() {
   const planner = usePlanner();
   // The lists live in PlannerProvider and update instantly after every change.
-  const { tasks, people, saving, offline, saveError, clearSaveError, load } = planner;
+  const { tasks, people, saving, offline, saveError, clearSaveError, inboxProblem, load } = planner;
   const [tab, setTab] = useState<Tab>(() => defaultTab());
   // After a long break the tab is picked again, as if the app was just opened.
   useEffect(() => {
@@ -172,6 +172,8 @@ export function Dashboard() {
 
   const listed = tab === "discuss" ? [] : tasks.filter((task) => task.list === tab);
   const active = listed.filter((task) => !["done", "archived"].includes(task.status));
+  const fromFamily = listed.filter((task) => task.origin === "family");
+  const own = listed.filter((task) => task.origin !== "family");
   const focus = active.find((task) => task.status === "in_progress") ?? active[0];
 
   return (
@@ -205,7 +207,11 @@ export function Dashboard() {
                 <button onClick={() => patchTask(focus.id, { status: "done" })}><Check size={14} /> Done</button>
               </div>
             )}
-            <CompactTaskList key={tab} tasks={listed} demo={demo} onPatch={patchTask} onDelete={deleteTask} onReorder={reorderTaskList} />
+            {tab === "personal" && inboxProblem && <div className="inboxProblem" role="status">{inboxProblem}</div>}
+            {fromFamily.length > 0 && (
+              <CompactTaskList key={`${tab}/family`} title="From family" tasks={fromFamily} demo={demo} onPatch={patchTask} onDelete={deleteTask} onReorder={reorderTaskList} />
+            )}
+            <CompactTaskList key={tab} title="Tasks" tasks={own} demo={demo} onPatch={patchTask} onDelete={deleteTask} onReorder={reorderTaskList} />
           </div>
         )
       )}
@@ -294,12 +300,14 @@ function QuickCapture({
 }
 
 function CompactTaskList({
+  title,
   tasks,
   demo,
   onPatch,
   onDelete,
   onReorder,
 }: {
+  title: string;
   tasks: Task[];
   demo: boolean;
   onPatch: (id: string, patch: Record<string, unknown>) => Promise<void>;
@@ -308,7 +316,9 @@ function CompactTaskList({
 }) {
   const [filter, setFilter] = useState<"active" | "done">("active");
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [dropIndex, setDropIndex] = useState<number | null>(null);
+  const [overIndex, setDropIndex] = useState<number | null>(null);
+  // A task dragged over from the other list can’t be dropped here, so no place is marked.
+  const dropIndex = draggingId ? overIndex : null;
   const filtered = tasks.filter((task) =>
     filter === "done" ? task.status === "done" : !["done", "archived"].includes(task.status),
   );
@@ -376,9 +386,9 @@ function CompactTaskList({
   }
 
   return (
-    <section className="compactSection">
+    <section className="compactSection" data-reorder-list="">
       <div className="compactSectionHead">
-        <h2>Tasks <small>{visible.length}</small></h2>
+        <h2>{title} <small>{visible.length}</small></h2>
         <div className="segmented">
           <button className={filter === "active" ? "active" : ""} onClick={() => setFilter("active")}>Active</button>
           <button className={filter === "done" ? "active" : ""} onClick={() => setFilter("done")}>Done</button>

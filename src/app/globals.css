@@ -186,6 +186,8 @@ button:disabled { opacity: .55; cursor: wait; }
   box-shadow: 0 6px 20px rgba(25, 49, 39, 0.05);
 }
 .discussPage { width: 100%; }
+.inboxProblem { color: var(--danger); font-size: 13px; }
+.mailboxCode { font-size: 13px; overflow-wrap: anywhere; }
 .compactSection {
   min-width: 0; max-width: 100%; padding: 11px; overflow: hidden;
   border: 1px solid var(--line); border-radius: 11px; background: rgba(255,255,255,.85);

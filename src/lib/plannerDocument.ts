@@ -12,6 +12,8 @@ export type StoredTask = {
   status: TaskStatus;
   horizon: Horizon;
   list: TaskList;
+  /** "family": the task came from the Telegram bot. Missing for all other tasks. */
+  origin?: "family";
   sortOrder: number;
   flagColor: string | null;
   completedAt: string | null;
@@ -215,7 +217,7 @@ export function reorderPeople(
   return { ...doc, people: assignOrder(people, ids) };
 }
 
-function nextSortOrder(items: Array<{ sortOrder: number }>): number {
+export function nextSortOrder(items: Array<{ sortOrder: number }>): number {
   const values = items.map((item) => item.sortOrder);
   return (values.length ? Math.min(...values) : 10) - 10;
 }

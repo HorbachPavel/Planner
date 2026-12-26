@@ -1,9 +1,10 @@
 "use client";
 
-import { ArchiveRestore, Download, KeyRound, LogOut, Upload, X } from "lucide-react";
+import { ArchiveRestore, Download, KeyRound, LogOut, Send, Upload, X } from "lucide-react";
 import { FormEvent, useEffect, useState } from "react";
 import { BackupsPanel } from "@/components/BackupsPanel";
 import { RecoveryCode } from "@/components/RecoveryCode";
+import { TelegramPanel } from "@/components/TelegramPanel";
 import { usePlanner } from "@/components/PlannerProvider";
 import { readGithubList } from "@/lib/githubImport";
 import { localDateKey } from "@/lib/localDate";
@@ -37,6 +38,7 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
   const [message, setMessage] = useState("");
   const [newCode, setNewCode] = useState("");
   const [showBackups, setShowBackups] = useState(false);
+  const [showTelegram, setShowTelegram] = useState(false);
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -105,6 +107,16 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
     );
   }
 
+  if (showTelegram) {
+    return (
+      <div className="accountOverlay" onClick={onClose}>
+        <section className="tokenCard accountCard" role="dialog" aria-modal="true" aria-label="Telegram inbox" onClick={(event) => event.stopPropagation()}>
+          <TelegramPanel onBack={() => setShowTelegram(false)} />
+        </section>
+      </div>
+    );
+  }
+
   if (newCode) {
     return (
       <div className="accountOverlay">
@@ -125,6 +137,7 @@ export function AccountPanel({ onClose }: { onClose: () => void }) {
         <p>{planner.email}</p>
         <button type="button" className="ghost" onClick={() => void exportFile()}><Download size={15} /> Export to file (not encrypted)</button>
         <button type="button" className="ghost" onClick={() => setShowBackups(true)}><ArchiveRestore size={15} /> Backups</button>
+        <button type="button" className="ghost" onClick={() => setShowTelegram(true)}><Send size={15} /> Telegram inbox</button>
         <button type="button" className="ghost" disabled={busy} onClick={() => void replaceRecoveryCode()}><KeyRound size={15} /> New recovery code</button>
         {importing ? (
           <form className="accountImport" onSubmit={importOldList}>

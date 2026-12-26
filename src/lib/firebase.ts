@@ -2,6 +2,7 @@ import { getApps, initializeApp } from "firebase/app";
 import { browserLocalPersistence, getAuth, indexedDBLocalPersistence, initializeAuth, signOut, type Auth } from "firebase/auth";
 import {
   clearIndexedDbPersistence,
+  collection,
   deleteField,
   doc,
   getDocFromServer,
@@ -22,6 +23,7 @@ import { expiredBackups, type BackupInfo } from "./backupPlan";
 import { forgetDeviceKey } from "./deviceKey";
 import { createDocumentCipher } from "./encryptedDocument";
 import { localDateKey } from "./localDate";
+import { createMailbox, isStoredMailbox, mailboxCode, openMailbox, taskFromLetter, type LetterReader } from "./inbox";
 import { isStoredKeys, type DataKey, type StoredKeys } from "./keys";
 import type { ItemChange, PlannerChanges } from "./plannerChanges";
 import type { PlannerDocument } from "./plannerDocument";
@@ -36,6 +38,8 @@ const firebaseConfig = {
   messagingSenderId: "984239010807",
   appId: "1:984239010807:web:386379357b30c482e6b4f2",
 };
+
+const inboxRetryMs = 15000;
 
 let services: { auth: Auth; db: Firestore } | null = null;
 
@@ -197,6 +201,145 @@ export function backupStore(uid: string, dataKey: DataKey) {
     /** Keeps the list as it is now, before a copy replaces it. */
     async saveCurrent(): Promise<void> {
       await saveBackup(uid, (await getDocFromServer(reference)).data(), `${localDateKey()}-before-restore`);
+    },
+  };
+}
+
+// Inbox: users/{uid}/inbox/{id}. The Telegram bot puts locked tasks there; the app moves them into the list.
+
+export function inboxStore(uid: string, dataKey: DataKey) {
+  const { db } = firebase();
+  const reference = doc(db, "users", uid);
+  const cipher = createDocumentCipher(uid, dataKey);
+
+  /** Returns false if the letter has to wait until the list is moved to today. */
+  function moveToList(id: string, readLetter: LetterReader): Promise<boolean> {
+    const letterReference = doc(reference, "inbox", id);
+    // In one step, so a letter is neither lost nor added twice when two devices are open.
+    return runTransaction(db, async (transaction) => {
+      const letter = (await transaction.get(letterReference)).data();
+      const list = (await transaction.get(reference)).data();
+      if (!letter) return true; // another device was faster
+      if (list?.keys?.id !== dataKey.id) return false;
+      const tasks = (list.tasks ?? {}) as Record<string, { id?: string; sortOrder?: number }>;
+      if (!tasks[id]?.id) {
+        const known = Object.values(tasks).map((task) => ({ sortOrder: task.sortOrder ?? 0 }));
+        const task = taskFromLetter(id, await readLetter(id, letter.data), list.horizonRolloverDate ?? null, known);
+        if (!task) return false;
+        transaction.set(reference, encodeChanges(await cipher.encrypt({ tasks: { [id]: task } })), { merge: true });
+      }
+      transaction.delete(letterReference);
+      return true;
+    });
+  }
+
+  return {
+    /** Turns the inbox on if needed, and returns the code for the bot's settings. */
+    code(): Promise<string> {
+      return runTransaction(db, async (transaction) => {
+        const list = (await transaction.get(reference)).data();
+        if (list?.keys?.id !== dataKey.id) throw new WrongKeyError();
+        if (isStoredMailbox(list.inbox)) return mailboxCode(uid, list.inbox);
+        if (list.inbox) throw new Error("The inbox has an unexpected format.");
+        const mailbox = await createMailbox(uid, dataKey);
+        transaction.set(reference, { inbox: mailbox }, { merge: true });
+        return mailboxCode(uid, mailbox);
+      });
+    },
+    /** Moves new letters into the list while the app is open. Does nothing if the inbox is not turned on. */
+    subscribe(onProblem: (message: string) => void): () => void {
+      let list: DocumentData | undefined;
+      let readLetter: LetterReader | null = null;
+      let letters: string[] = [];
+      const unreadable = new Set<string>();
+      let stopLetters: (() => void) | null = null;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let running = false;
+      let again = false;
+      let stopped = false;
+
+      function report(message: string) {
+        if (!stopped) onProblem(message);
+      }
+
+      function listen() {
+        stopLetters = onSnapshot(
+          collection(reference, "inbox"),
+          { includeMetadataChanges: true },
+          (snapshot) => {
+            if (snapshot.metadata.fromCache) return;
+            letters = snapshot.docs.map((item) => item.id);
+            if (!letters.some((id) => unreadable.has(id))) report("");
+            void run();
+          },
+          () => {
+            // The subscription has ended; it starts again with the next change of the list.
+            stopLetters = null;
+            report("Couldn’t check the Telegram inbox. The Firestore rules may need an update.");
+          },
+        );
+      }
+
+      async function step() {
+        if (!readLetter) {
+          if (list?.keys?.id !== dataKey.id || !isStoredMailbox(list?.inbox)) return;
+          readLetter = await openMailbox(uid, dataKey, list.inbox);
+        }
+        if (stopped) return;
+        if (!stopLetters) listen();
+        for (const id of letters) {
+          if (stopped) return;
+          if (unreadable.has(id)) continue;
+          try {
+            if (await moveToList(id, readLetter)) letters = letters.filter((item) => item !== id);
+          } catch (error) {
+            // Errors of the storage have a code and may pass; a letter that can't be read stays where it is.
+            if (typeof (error as { code?: unknown } | null)?.code === "string") throw error;
+            unreadable.add(id);
+            report("A task from Telegram can’t be read. Check MAILBOX_CODE in the bot’s settings.");
+          }
+        }
+      }
+
+      async function run() {
+        if (running) {
+          again = true;
+          return;
+        }
+        running = true;
+        try {
+          do {
+            again = false;
+            await step();
+          } while (again && !stopped);
+        } catch {
+          if (retryTimer === null && !stopped) {
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              void run();
+            }, inboxRetryMs);
+          }
+        } finally {
+          running = false;
+        }
+      }
+
+      const stopList = onSnapshot(
+        reference,
+        { includeMetadataChanges: true },
+        (snapshot) => {
+          if (snapshot.metadata.fromCache || snapshot.metadata.hasPendingWrites) return;
+          list = snapshot.data();
+          void run();
+        },
+        () => undefined, // the list itself reports this problem
+      );
+      return () => {
+        stopped = true;
+        stopList();
+        stopLetters?.();
+        if (retryTimer !== null) clearTimeout(retryTimer);
+      };
     },
   };
 }

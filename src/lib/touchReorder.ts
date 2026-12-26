@@ -6,6 +6,7 @@ import type { PointerEvent as ReactPointerEvent } from "react";
 //
 // Every item that can be a drop target needs a `data-reorder-index` attribute with its position.
 // An element with `data-reorder-tail` means "drop after the last item".
+// Two lists on one page: wrap each in `data-reorder-list`, then items stay within their own list.
 
 type Handlers = {
   /** The finger has moved far enough: the drag has started. */
@@ -30,6 +31,7 @@ export function hasFinePointer(): boolean {
 export function startTouchReorder(event: ReactPointerEvent<HTMLElement>, handlers: Handlers): void {
   if (event.pointerType === "mouse") return;
   const pointerId = event.pointerId;
+  const list = event.currentTarget.closest("[data-reorder-list]");
   const startX = event.clientX;
   const startY = event.clientY;
   let x = startX;
@@ -40,7 +42,7 @@ export function startTouchReorder(event: ReactPointerEvent<HTMLElement>, handler
 
   function indexAt(pointX: number, pointY: number): number | null {
     const element = document.elementFromPoint(pointX, pointY)?.closest<HTMLElement>("[data-reorder-index]");
-    if (!element) return null;
+    if (!element || (list && !list.contains(element))) return null;
     const position = Number(element.dataset.reorderIndex);
     if (element.dataset.reorderTail !== undefined) return position;
     const bounds = element.getBoundingClientRect();

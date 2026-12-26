@@ -4,7 +4,7 @@ import { onAuthStateChanged, type User } from "firebase/auth";
 import { ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { KeyGate } from "@/components/KeyGate";
 import { SignInForm } from "@/components/SignInForm";
-import { backupStore, firebase, signOutAndClear, updateStoredKeys, userStore, type BackupEntry } from "@/lib/firebase";
+import { backupStore, firebase, inboxStore, signOutAndClear, updateStoredKeys, userStore, type BackupEntry } from "@/lib/firebase";
 import { withNewRecoveryCode, type DataKey } from "@/lib/keys";
 import { importDocument } from "@/lib/plannerChanges";
 import {
@@ -60,6 +60,10 @@ type PlannerClient = {
   restoreBackup: (backup: PlannerDocument) => Promise<void>;
   /** Creates a new recovery code; the previous one stops working. */
   newRecoveryCode: () => Promise<string>;
+  /** Turns on the inbox for the Telegram bot if needed, and returns the code for the bot's settings. */
+  inboxCode: () => Promise<string>;
+  /** What is wrong with the Telegram inbox, or "" if everything is fine. */
+  inboxProblem: string;
   signOut: () => Promise<void>;
 };
 
@@ -112,6 +116,10 @@ function PlannerProvider({
   const [sync] = useState(() => createPlannerSync(userStore(user.uid, dataKey, onWrongKey), setState));
   const [backups] = useState(() => backupStore(user.uid, dataKey));
 
+  const [inbox] = useState(() => inboxStore(user.uid, dataKey));
+  const [inboxProblem, setInboxProblem] = useState("");
+  useEffect(() => inbox.subscribe(setInboxProblem), [inbox]);
+
   const client = useMemo(() => ({
     load: sync.load,
     createTask: (input: { title: string; horizon: Horizon; list: TaskList }) => sync.change((doc) => addTask(doc, input)),
@@ -151,6 +159,7 @@ function PlannerProvider({
       });
       return code;
     },
+    inboxCode: inbox.code,
     signOut: async () => {
       sync.flush();
       const deadline = Date.now() + signOutWaitMs;
@@ -159,7 +168,7 @@ function PlannerProvider({
       if (sync.isSaving() && !window.confirm("Some changes are not saved yet. Sign out and lose them?")) return;
       await signOutAndClear();
     },
-  }), [backups, dataKey, sync, user.uid]);
+  }), [backups, dataKey, inbox, sync, user.uid]);
 
   useEffect(() => {
     sync.start();
@@ -196,8 +205,8 @@ function PlannerProvider({
   const people = useMemo(() => viewPeople(state.document), [state.document]);
 
   const value = useMemo<PlannerClient>(
-    () => ({ ...client, email: user.email ?? "", tasks, people, saving: state.saving, offline: state.offline, saveError: state.saveError, clearSaveError }),
-    [client, user.email, tasks, people, state.saving, state.offline, state.saveError, clearSaveError],
+    () => ({ ...client, email: user.email ?? "", tasks, people, saving: state.saving, offline: state.offline, saveError: state.saveError, clearSaveError, inboxProblem }),
+    [client, user.email, tasks, people, state.saving, state.offline, state.saveError, clearSaveError, inboxProblem],
   );
 
   return <PlannerContext.Provider value={value}>{children}</PlannerContext.Provider>;
