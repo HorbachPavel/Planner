@@ -5,7 +5,7 @@ import type { PlannerDocument } from "./plannerDocument";
 // Encrypts only the texts people write. Dates, status and order stay readable for the storage,
 // so changes from two devices can still be combined field by field.
 
-const secretFields = { tasks: ["title", "notes"], people: ["name", "topics"] } as const;
+const secretFields = { tasks: ["title", "notes", "receipt"], people: ["name", "topics"] } as const;
 
 type Group = keyof typeof secretFields;
 type Fields = Record<string, unknown>;

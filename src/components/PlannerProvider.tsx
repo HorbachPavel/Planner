@@ -4,7 +4,7 @@ import { onAuthStateChanged, type User } from "firebase/auth";
 import { ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { KeyGate } from "@/components/KeyGate";
 import { SignInForm } from "@/components/SignInForm";
-import { backupStore, firebase, inboxStore, signOutAndClear, updateStoredKeys, userStore, type BackupEntry } from "@/lib/firebase";
+import { backupStore, firebase, inboxStore, receiptStore, signOutAndClear, updateStoredKeys, userStore, type BackupEntry } from "@/lib/firebase";
 import { withNewRecoveryCode, type DataKey } from "@/lib/keys";
 import { importDocument } from "@/lib/plannerChanges";
 import {
@@ -26,6 +26,7 @@ import {
   type StoredTask,
   type TaskList,
 } from "@/lib/plannerDocument";
+import { createReceiptSender } from "@/lib/receipts";
 import { createPlannerSync, type SyncState } from "@/lib/plannerSync";
 import { extendEstimate, pauseTimer, resetTimer, startTimer, withoutRunningTimers } from "@/lib/taskTimer";
 
@@ -125,6 +126,8 @@ function PlannerProvider({
   const [inbox] = useState(() => inboxStore(user.uid, dataKey));
   const [inboxProblem, setInboxProblem] = useState("");
   useEffect(() => inbox.subscribe(setInboxProblem), [inbox]);
+  const [receipts] = useState(() => createReceiptSender(receiptStore(user.uid)));
+  useEffect(() => receipts.update(state.document.tasks), [receipts, state.document.tasks]);
 
   const client = useMemo(() => ({
     load: sync.load,
@@ -182,8 +185,11 @@ function PlannerProvider({
 
   useEffect(() => {
     sync.start();
+    receipts.start();
     function onHide() {
-      if (document.visibilityState === "hidden") sync.flush();
+      if (document.visibilityState !== "hidden") return;
+      sync.flush();
+      receipts.flush();
     }
     function onOnline() {
       sync.load().catch(() => undefined);
@@ -195,9 +201,10 @@ function PlannerProvider({
       document.removeEventListener("visibilitychange", onHide);
       window.removeEventListener("pagehide", sync.flush);
       window.removeEventListener("online", onOnline);
+      receipts.stop();
       sync.stop();
     };
-  }, [sync]);
+  }, [receipts, sync]);
 
   // Warn before closing the tab while a change is still being saved.
   useEffect(() => {

@@ -26,7 +26,8 @@ import { localDateKey } from "./localDate";
 import { createMailbox, isStoredMailbox, mailboxCode, openMailbox, taskFromLetter, type LetterReader } from "./inbox";
 import { isStoredKeys, type DataKey, type StoredKeys } from "./keys";
 import type { ItemChange, PlannerChanges } from "./plannerChanges";
-import type { PlannerDocument } from "./plannerDocument";
+import type { PlannerDocument, StoredTask } from "./plannerDocument";
+import { hasWaitingReceipt, isClaimed, type ReceiptStore } from "./receipts";
 import type { PlannerStore, RemoteSnapshot } from "./plannerSync";
 
 // These values are not secret. The data is protected by the rules in firestore.rules.
@@ -340,6 +341,31 @@ export function inboxStore(uid: string, dataKey: DataKey) {
         stopLetters?.();
         if (retryTimer !== null) clearTimeout(retryTimer);
       };
+    },
+  };
+}
+
+/** Messages about done tasks for the bot: which device sends them, and which are already sent. */
+export function receiptStore(uid: string): ReceiptStore {
+  const { db } = firebase();
+  const reference = doc(db, "users", uid);
+
+  function change(id: string, fields: (task: DocumentData) => Partial<StoredTask> | null): Promise<boolean> {
+    return runTransaction(db, async (transaction) => {
+      const task = (await transaction.get(reference)).data()?.tasks?.[id] as DocumentData | undefined;
+      const next = task?.id ? fields(task) : null;
+      if (!next) return false;
+      transaction.set(reference, encodeChanges({ tasks: { [id]: next } }), { merge: true });
+      return true;
+    });
+  }
+
+  return {
+    claim: (id) => change(id, (task) => (
+      hasWaitingReceipt(task) && !isClaimed(task, Date.now()) ? { receiptClaimedAt: new Date().toISOString() } : null
+    )),
+    clear: async (id) => {
+      await change(id, () => ({ receipt: "" }));
     },
   };
 }

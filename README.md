@@ -89,5 +89,6 @@ npm run build
   переставить, сдвинуть сроки);
 - `src/lib/estimate.ts`, `taskTimer.ts` — оценка времени и таймер;
 - `src/lib/inbox.ts` — «входящие» от Telegram-бота;
+- `src/lib/receipts.ts` — сообщает боту, что его задача выполнена;
 - `telegram-bot/worker.js` — сам бот (работает в Cloudflare);
 - `src/lib/githubImport.ts` — чтение старого списка с GitHub.

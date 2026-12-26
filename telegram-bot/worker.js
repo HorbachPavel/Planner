@@ -30,13 +30,14 @@ const worker = {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "GET" && url.pathname === "/setup") return setup(url.origin, env);
+    if (request.method === "POST" && url.pathname === "/done") return onDone(request, env);
     if (request.method !== "POST" || url.pathname !== "/telegram") return new Response("Not found", { status: 404 });
     if (!env.BOT_TOKEN || request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== await webhookSecret(env)) {
       return new Response("Forbidden", { status: 403 });
     }
     try {
       const update = await request.json();
-      if (update.callback_query) await onChoice(update.callback_query, env);
+      if (update.callback_query) await onChoice(update.callback_query, env, url.origin);
       else if (update.message) await onMessage(update.message, env);
     } catch (error) {
       console.error(error instanceof Error ? error.message : "Unknown error");
@@ -111,7 +112,7 @@ function button(choice) {
   return { text: choices[choice], callback_data: choice };
 }
 
-async function onChoice(query, env) {
+async function onChoice(query, env, origin) {
   const question = query.message;
   if (!question || question.chat.type !== "private" || !isFamily(query.from.id, env)) return;
   const place = { chat_id: question.chat.id, message_id: question.message_id };
@@ -129,7 +130,10 @@ async function onChoice(query, env) {
     return;
   }
 
-  const letter = createLetter(text, query.data, new Date());
+  const letter = {
+    ...createLetter(text, query.data, new Date()),
+    receipt: `${origin}/done#${await createTicket(env, question.chat.id, source.message_id)}`,
+  };
   try {
     await putIntoInbox(env, `${question.chat.id}/${source.message_id}`, letter);
   } catch (error) {
@@ -147,6 +151,33 @@ async function onChoice(query, env) {
   for (const result of results) {
     if (result.status === "rejected") console.error(result.reason.message);
   }
+}
+
+/**
+ * FocusFlow calls this when a task is done. It sends only the ticket of the original message,
+ * so the bot learns nothing about the list.
+ */
+async function onDone(request, env) {
+  const reply = (status) => new Response(null, { status, headers: { "Access-Control-Allow-Origin": "*" } });
+  const ticket = (await request.text()).trim();
+  const [, chat, message] = /^(\d+)\.(\d+)\.[0-9a-f]{64}$/.exec(ticket) ?? [];
+  if (!env.BOT_TOKEN || !chat || !isFamily(chat, env) || ticket !== await createTicket(env, chat, message)) return reply(403);
+  try {
+    await telegram(env, "sendMessage", { chat_id: Number(chat), text: "Сделано ✅", reply_parameters: { message_id: Number(message) } });
+    return reply(200);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Unknown error");
+    // 410: the message was deleted or the bot was blocked, so trying again would not help.
+    return reply(error.status === 400 || error.status === 403 ? 410 : 502);
+  }
+}
+
+/** Allows one thing only: to answer "done" to this message. Signed with the token, so it can't be made up. */
+async function createTicket(env, chat, message) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", encoder.encode(`focusflow-ticket/${env.BOT_TOKEN}`), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const signature = await crypto.subtle.sign("HMAC", key, encoder.encode(`${chat}.${message}`));
+  return `${chat}.${message}.${toHex(signature)}`;
 }
 
 /** Removes the "loading" mark from the button; `alert` is shown in a window. */
@@ -188,7 +219,7 @@ async function telegram(env, method, body) {
   });
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
-    throw new Error(`Telegram ${method}: ${details.description ?? response.status}`);
+    throw Object.assign(new Error(`Telegram ${method}: ${details.description ?? response.status}`), { status: response.status });
   }
 }
 
@@ -198,8 +229,11 @@ async function webhookSecret(env) {
 }
 
 async function hash(text) {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return toHex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
+}
+
+function toHex(buffer) {
+  return [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // Firebase

@@ -15,6 +15,10 @@ export type StoredTask = {
   list: TaskList;
   /** "family": the task came from the Telegram bot. Missing for all other tasks. */
   origin?: "family";
+  /** Lets the app tell the bot once that this task is done; "" after that. See receipts.ts. */
+  receipt?: string;
+  /** When a device started to send that message. */
+  receiptClaimedAt?: string;
   sortOrder: number;
   flagColor: string | null;
   completedAt: string | null;
