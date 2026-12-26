@@ -20,6 +20,8 @@ export type StoredTask = {
   receipt?: string;
   /** When a device started to send that message. */
   receiptClaimedAt?: string;
+  /** The key for the report to the bot. See report.ts. */
+  reportKey?: string;
   sortOrder: number;
   flagColor: string | null;
   completedAt: string | null;

@@ -14,8 +14,8 @@ const publicKeyLength = 65;
 
 export type StoredMailbox = { version: 1; publicKey: string; privateKey: string };
 
-/** What the bot sends. `date` is the day when the due date was chosen; `receipt`: see receipts.ts. */
-export type Letter = { version: 1; title: string; notes: string; horizon: Horizon; date: string; createdAt: string; receipt?: string };
+/** What the bot sends. `date` is the day when the due date was chosen; `receipt`: see receipts.ts; `reportKey`: see report.ts. */
+export type Letter = { version: 1; title: string; notes: string; horizon: Horizon; date: string; createdAt: string; receipt?: string; reportKey?: string };
 
 export async function createMailbox(uid: string, dataKey: DataKey): Promise<StoredMailbox> {
   const pair = await crypto.subtle.generateKey(curve, true, ["deriveBits"]);
@@ -78,6 +78,7 @@ export function taskFromLetter(id: string, letter: Letter, rolloverDate: string 
     list: "personal",
     origin: "family",
     ...(letter.receipt ? { receipt: letter.receipt } : {}),
+    ...(letter.reportKey ? { reportKey: letter.reportKey } : {}),
     sortOrder: sortOrderFor(letter.horizon, tasks),
     flagColor: null,
     completedAt: null,
@@ -96,7 +97,8 @@ function checkLetter(value: unknown): Letter {
     && horizons.includes(letter.horizon as Horizon)
     && /^\d{4}-\d{2}-\d{2}$/.test(letter.date ?? "")
     && typeof letter.createdAt === "string"
-    && (letter.receipt === undefined || typeof letter.receipt === "string");
+    && (letter.receipt === undefined || typeof letter.receipt === "string")
+    && (letter.reportKey === undefined || typeof letter.reportKey === "string");
   if (!valid) throw new Error("The letter has an unexpected format.");
   return letter as Letter;
 }

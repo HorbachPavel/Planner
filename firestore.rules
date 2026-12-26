@@ -1,5 +1,9 @@
 rules_version = '2';
 service cloud.firestore {
+  // The Telegram bot. Replace PASTE_BOT_USER_UID with the UID of the bot's user (Authentication -> Users).
+  function isBot() {
+    return request.auth != null && request.auth.uid == 'PASTE_BOT_USER_UID';
+  }
   match /databases/{database}/documents {
     match /users/{uid} {
       allow read, write: if request.auth != null && request.auth.uid == uid;
@@ -8,13 +12,17 @@ service cloud.firestore {
       allow read, write: if request.auth != null && request.auth.uid == uid;
     }
     // Tasks from the Telegram bot. The bot can only add them; it can't read, change or delete anything.
-    // Replace PASTE_BOT_USER_UID with the UID of the bot's user (Authentication -> Users).
     match /users/{uid}/inbox/{id} {
       allow read, delete: if request.auth != null && request.auth.uid == uid;
-      allow create: if request.auth != null && request.auth.uid == 'PASTE_BOT_USER_UID'
+      allow create: if isBot()
         && request.resource.data.keys().hasOnly(['data'])
         && request.resource.data.data is string
         && request.resource.data.data.size() < 40000;
+    }
+    // The state of those tasks, for the bot to show to the sender. The bot can only read it.
+    match /users/{uid}/report/{id} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow get: if isBot();
     }
   }
 }

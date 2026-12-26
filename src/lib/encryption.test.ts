@@ -59,14 +59,16 @@ describe("encrypted list", () => {
     expect(await createDocumentCipher("me", reopened).decrypt(stored(encrypted))).toEqual(doc);
   });
 
-  it("hides the receipt of a task from the bot", async () => {
+  it("hides the receipt and the report key of a task from the bot", async () => {
     const { dataKey } = await createKeys(password);
     const doc = sample();
     doc.tasks[0].receipt = "https://bot.example/done#111.5.abc";
+    doc.tasks[0].reportKey = "report-key";
     const cipher = createDocumentCipher("me", dataKey);
     const encrypted = await cipher.encrypt(diffDocuments(emptyDocument(), doc));
     expect(JSON.stringify(encrypted)).not.toContain("bot.example");
-    expect((await cipher.decrypt(stored(encrypted))).tasks[0].receipt).toBe(doc.tasks[0].receipt);
+    expect(JSON.stringify(encrypted)).not.toContain("report-key");
+    expect((await cipher.decrypt(stored(encrypted))).tasks[0]).toMatchObject({ receipt: doc.tasks[0].receipt, reportKey: "report-key" });
   });
 
   it("encrypts a change of one field and leaves the deletion marks alone", async () => {

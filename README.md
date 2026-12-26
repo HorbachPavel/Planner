@@ -92,5 +92,6 @@ npm run build
 - `src/lib/estimate.ts`, `taskTimer.ts` — оценка времени и таймер;
 - `src/lib/inbox.ts` — «входящие» от Telegram-бота;
 - `src/lib/receipts.ts` — сообщает боту, что его задача выполнена;
+- `src/lib/report.ts` — сводка о задачах от бота, чтобы он мог показать их статус;
 - `telegram-bot/worker.js` — сам бот (работает в Cloudflare);
 - `src/lib/githubImport.ts` — чтение старого списка с GitHub.

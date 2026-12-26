@@ -4,7 +4,7 @@ import { onAuthStateChanged, type User } from "firebase/auth";
 import { ReactNode, createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { KeyGate } from "@/components/KeyGate";
 import { SignInForm } from "@/components/SignInForm";
-import { backupStore, firebase, inboxStore, receiptStore, signOutAndClear, updateStoredKeys, userStore, type BackupEntry } from "@/lib/firebase";
+import { backupStore, firebase, inboxStore, receiptStore, signOutAndClear, updateStoredKeys, userStore, writeReport, type BackupEntry } from "@/lib/firebase";
 import { withNewRecoveryCode, type DataKey } from "@/lib/keys";
 import { importDocument } from "@/lib/plannerChanges";
 import {
@@ -27,6 +27,7 @@ import {
   type TaskList,
 } from "@/lib/plannerDocument";
 import { createReceiptSender } from "@/lib/receipts";
+import { createReportSender } from "@/lib/report";
 import { createPlannerSync, type SyncState } from "@/lib/plannerSync";
 import { extendEstimate, pauseTimer, resetTimer, startTimer, withoutRunningTimers } from "@/lib/taskTimer";
 
@@ -128,6 +129,11 @@ function PlannerProvider({
   useEffect(() => inbox.subscribe(setInboxProblem), [inbox]);
   const [receipts] = useState(() => createReceiptSender(receiptStore(user.uid)));
   useEffect(() => receipts.update(state.document.tasks), [receipts, state.document.tasks]);
+  const [report] = useState(() => createReportSender(user.uid, (sealed) => writeReport(user.uid, sealed)));
+  useEffect(() => {
+    // A copy that the server has not confirmed may be old: it must not replace a newer report.
+    if (!state.offline && !state.saving) report.update(state.document);
+  }, [report, state.document, state.offline, state.saving]);
 
   const client = useMemo(() => ({
     load: sync.load,

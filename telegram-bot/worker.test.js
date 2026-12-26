@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMailbox, mailboxCode, openMailbox, taskFromLetter } from "../src/lib/inbox";
 import { createKeys } from "../src/lib/keys";
-import { horizons } from "../src/lib/plannerDocument";
+import { emptyDocument, horizons, patchTask } from "../src/lib/plannerDocument";
+import { createReport, sealReport } from "../src/lib/report";
 import worker from "./worker.js";
 
 const uid = "pavel";
@@ -13,6 +14,9 @@ let readLetter;
 let calls;
 let firestoreStatus;
 let telegramStatus;
+/** The report in the storage; null if there is none. */
+let storedReport;
+let reportStatus;
 
 beforeEach(async () => {
   const { dataKey } = await createKeys("correct horse battery");
@@ -25,10 +29,16 @@ beforeEach(async () => {
   calls = [];
   firestoreStatus = 200;
   telegramStatus = 200;
+  storedReport = null;
+  reportStatus = 200;
   vi.stubGlobal("fetch", async (url, options) => {
     const address = new URL(url);
-    calls.push({ address, method: address.pathname.split("/").pop(), body: JSON.parse(options.body) });
+    calls.push({ address, method: address.pathname.split("/").pop(), body: options.body ? JSON.parse(options.body) : null });
     if (address.hostname.startsWith("identitytoolkit")) return Response.json({ idToken: "id-token", expiresIn: "3600" });
+    if (address.pathname.endsWith("/report/family")) {
+      if (reportStatus !== 200) return Response.json({}, { status: reportStatus });
+      return storedReport ? Response.json({ fields: { data: { stringValue: storedReport } } }) : Response.json({}, { status: 404 });
+    }
     if (address.hostname.startsWith("firestore")) return Response.json({}, { status: firestoreStatus });
     return Response.json({ ok: telegramStatus === 200 }, { status: telegramStatus });
   });
@@ -64,7 +74,7 @@ function choice(data, text = "Купить лампочки\nЦоколь E27", 
   } };
 }
 
-const saved = () => calls.filter((call) => call.address.hostname.startsWith("firestore"));
+const saved = () => calls.filter((call) => call.address.pathname.endsWith("/inbox"));
 
 describe("telegram bot", () => {
   it("asks for the due date", async () => {
@@ -73,7 +83,7 @@ describe("telegram bot", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0].body.reply_parameters).toEqual({ message_id: 5 });
     expect(calls[0].body.reply_markup.inline_keyboard.flat().map((item) => item.callback_data)).toEqual([
-      "today", "tomorrow", "this_week", "next_week", "later", "overdue", "print", "cancel",
+      "today", "tomorrow", "this_week", "next_week", "later", "overdue", "cancel",
     ]);
   });
 
@@ -108,6 +118,134 @@ describe("telegram bot", () => {
     await send(choice("today"));
     expect(calls.some((call) => ["editMessageText", "sendMessage"].includes(call.method))).toBe(false);
     expect(calls.find((call) => call.method === "answerCallbackQuery").body.show_alert).toBe(true);
+  });
+
+  describe("buttons", () => {
+    const labels = ["Поставить задачу", "Посмотреть статус моих задач", "Поставить задачу на 3D-принтер"];
+    const buttonsOf = (call) => call.body.reply_markup.keyboard?.flat().map((item) => item.text);
+    const replyTo = (text, prompt) => {
+      const update = message(text);
+      update.message.reply_to_message = { message_id: 4, text: prompt, from: { id: 1, is_bot: true } };
+      return update;
+    };
+
+    it("are shown on start and never become tasks", async () => {
+      const send = await connect();
+      await send(message("/start"));
+      expect(buttonsOf(calls[0])).toEqual(labels);
+      for (const label of labels) await send(message(label));
+      expect(saved()).toHaveLength(0);
+      expect(calls.some((call) => call.body?.reply_markup?.inline_keyboard)).toBe(false);
+    });
+
+    it("add a print task without asking for a date", async () => {
+      const send = await connect();
+      await send(message(labels[2]));
+      expect(calls[0].body.reply_markup.force_reply).toBe(true);
+      const prompt = calls[0].body.text;
+      calls = [];
+      await send(replyTo("Ваза\nhttps://example.com/vase", prompt));
+      const [request] = saved();
+      const letter = await readLetter(request.address.searchParams.get("documentId"), request.body.fields.data.stringValue);
+      expect(letter).toMatchObject({ title: "Ваза", notes: "https://example.com/vase", horizon: "print" });
+      const messages = calls.filter((call) => call.method === "sendMessage");
+      expect(messages).toHaveLength(2);
+      expect(messages[0].body.text).toContain("Добавлено");
+      expect(buttonsOf(messages[0])).toEqual(labels);
+      // Another button pressed instead of an answer.
+      calls = [];
+      await send(replyTo(labels[0], prompt));
+      expect(saved()).toHaveLength(0);
+    });
+
+    it("ask again when a print task was not saved", async () => {
+      const send = await connect();
+      await send(message(labels[2]));
+      const prompt = calls[0].body.text;
+      firestoreStatus = 503;
+      calls = [];
+      await send(replyTo("Ваза", prompt));
+      const [again] = calls.filter((call) => call.method === "sendMessage");
+      expect(again.body.text).toContain("Не получилось");
+      firestoreStatus = 200;
+      calls = [];
+      await send(replyTo("Ваза", again.body.text));
+      expect(saved()).toHaveLength(1);
+    });
+  });
+
+  describe("status", () => {
+    async function status(send) {
+      calls = [];
+      await send(message("Посмотреть статус моих задач"));
+      return calls.find((call) => call.method === "sendMessage").body.text;
+    }
+
+    /** Sends tasks through the bot and returns the list of the app with them. */
+    async function listWith(send, titles) {
+      const tasks = [];
+      for (const title of titles) {
+        await send(choice("tomorrow", title));
+        const request = saved().at(-1);
+        const letter = await readLetter(request.address.searchParams.get("documentId"), request.body.fields.data.stringValue);
+        tasks.push(taskFromLetter(title, letter, letter.date, tasks));
+      }
+      return { ...emptyDocument(), tasks };
+    }
+
+    async function store(doc) {
+      const { key, report } = createReport(doc);
+      storedReport = await sealReport(uid, key, report);
+    }
+
+    it("shows open tasks and the ones done in the last two weeks", async () => {
+      const send = await connect();
+      let doc = await listWith(send, ["Открытая", "Недавняя", "Давняя"]);
+      const daysAgo = (days) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+      doc = patchTask(doc, "Недавняя", { status: "done" }, daysAgo(3));
+      doc = patchTask(doc, "Давняя", { status: "done" }, daysAgo(13.9));
+      await store(doc);
+      expect(storedReport).not.toContain("Открытая");
+      let text = await status(send);
+      expect(text).toContain("Открытые (1):\n• Открытая — завтра");
+      expect(text).toContain("Закрытые за 2 недели (2):\n• Недавняя");
+      // The report was not updated for a day.
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 24 * 60 * 60 * 1000 });
+      text = await status(send);
+      expect(text).toContain("Недавняя");
+      expect(text).not.toContain("Давняя");
+    });
+
+    it("fits into one message", async () => {
+      const send = await connect();
+      const doc = await listWith(send, ["Ваза"]);
+      const [task] = doc.tasks;
+      const many = Array.from({ length: 100 }, (_, index) => ({ ...task, id: String(index), title: "Щ".repeat(500), ...(index % 2 ? { status: "done", completedAt: new Date().toISOString() } : {}) }));
+      await store({ ...doc, tasks: many });
+      const text = await status(send);
+      expect(text.length).toBeLessThan(4096);
+      expect(text).toContain("…и ещё");
+    });
+
+    it("explains why there is nothing to show", async () => {
+      const send = await connect();
+      expect(await status(send)).toContain("Статусов пока нет");
+      await store(await listWith(send, ["Ваза"]));
+      env.BOT_TOKEN = "new token";
+      expect(await status(await connect())).toContain("Статусов пока нет");
+      reportStatus = 403;
+      expect(await status(await connectAnyway())).toContain("Не получилось");
+    });
+
+    /** /setup also tells that the rules are old, but the bot is connected. */
+    async function connectAnyway() {
+      const response = await worker.fetch(new Request("https://bot.example/setup"), env);
+      expect(await response.text()).toContain("правила Firestore");
+      const { url, secret_token } = calls.findLast((call) => call.method === "setWebhook").body;
+      return (update) => worker.fetch(new Request(url, {
+        method: "POST", headers: { "X-Telegram-Bot-Api-Secret-Token": secret_token }, body: JSON.stringify(update),
+      }), env);
+    }
   });
 
   it("saves nothing after “cancel” or when the text is gone", async () => {

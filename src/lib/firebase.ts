@@ -3,6 +3,7 @@ import { browserLocalPersistence, getAuth, indexedDBLocalPersistence, initialize
 import {
   clearIndexedDbPersistence,
   collection,
+  deleteDoc,
   deleteField,
   doc,
   getDocFromServer,
@@ -368,6 +369,12 @@ export function receiptStore(uid: string): ReceiptStore {
       await change(id, () => ({ receipt: "" }));
     },
   };
+}
+
+/** Saves the report for the Telegram bot (see report.ts): users/{uid}/report/family. */
+export function writeReport(uid: string, sealed: string | null): Promise<void> {
+  const reference = doc(firebase().db, "users", uid, "report", "family");
+  return sealed ? setDoc(reference, { data: sealed }) : deleteDoc(reference);
 }
 
 function encodeChanges(changes: PlannerChanges): Record<string, unknown> {

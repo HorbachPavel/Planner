@@ -2,7 +2,8 @@
 // this whole file is pasted into the Cloudflare editor (see README.md in this folder).
 //
 // The bot stores nothing. It locks every task with the public key of the inbox,
-// so it can add tasks but can't read the list. Texts are never written to the log.
+// so it can add tasks but can't read the list. FocusFlow gives it a report about the tasks it has sent.
+// Texts are never written to the log.
 //
 // Settings (Cloudflare -> Settings -> Variables and Secrets):
 //   BOT_TOKEN          secret  token from @BotFather
@@ -33,6 +34,28 @@ const choices = {
 };
 const cancelChoice = "cancel";
 
+/** The buttons that are always on the screen. The same actions are in the menu of the bot. */
+const actions = {
+  task: "Поставить задачу",
+  status: "Посмотреть статус моих задач",
+  print: "Поставить задачу на 3D-принтер",
+};
+
+const keyboard = {
+  keyboard: Object.values(actions).map((text) => [{ text }]),
+  resize_keyboard: true,
+  is_persistent: true,
+};
+
+/** An answer to this message is a print task: the bot itself remembers nothing. */
+const printPrompt = "Что напечатать? Ответьте одним сообщением, можно со ссылкой на модель.";
+
+/** Done tasks are shown for this many days. */
+const doneDays = 14;
+const longestTitle = 200;
+/** Telegram does not take messages over 4096 characters. */
+const longestList = 3500;
+
 const helpText = "Напишите задачу одним сообщением, а потом выберите срок кнопкой. Если строк несколько, первая станет названием, остальные — заметкой.";
 
 const worker = {
@@ -47,7 +70,7 @@ const worker = {
     try {
       const update = await request.json();
       if (update.callback_query) await onChoice(update.callback_query, env, url.origin);
-      else if (update.message) await onMessage(update.message, env);
+      else if (update.message) await onMessage(update.message, env, url.origin);
     } catch (error) {
       console.error(error instanceof Error ? error.message : "Unknown error");
     }
@@ -78,8 +101,16 @@ async function setup(origin, env) {
       secret_token: await webhookSecret(env),
       allowed_updates: ["message", "callback_query"],
     });
+    await telegram(env, "setMyCommands", {
+      commands: Object.entries(actions).map(([command, description]) => ({ command, description })),
+    });
   } catch (error) {
     return page(`Telegram не принимает бота. Проверьте BOT_TOKEN. (${error.message})`);
+  }
+  try {
+    await readReport(env);
+  } catch {
+    return page("Бот подключён, но не сможет показывать статус задач. Обновите правила Firestore (см. README) и откройте эту страницу ещё раз.");
   }
   return page("Всё готово: бот подключён. Напишите ему в Telegram.");
 }
@@ -88,7 +119,7 @@ function page(text) {
   return new Response(text, { headers: { "Content-Type": "text/plain; charset=utf-8" } });
 }
 
-async function onMessage(message, env) {
+async function onMessage(message, env, origin) {
   if (message.chat.type !== "private" || !message.from) return;
   const chat = message.chat.id;
   const text = (message.text ?? "").trim();
@@ -97,11 +128,19 @@ async function onMessage(message, env) {
     if (text.startsWith("/start")) await telegram(env, "sendMessage", { chat_id: chat, text: `Ваш номер в Telegram: ${message.from.id}` });
     return;
   }
-  if (!text || text.startsWith("/")) {
+  // Checked before the print prompt: a pressed button may also count as an answer to it.
+  const action = Object.keys(actions).find((name) => text === actions[name] || text === `/${name}`);
+  if (action === "status") return sendStatus(chat, env);
+  if (action === "print") return askWhatToPrint(chat, env);
+  const prompt = message.reply_to_message;
+  const isPrintTask = Boolean(prompt?.from?.is_bot && prompt.text?.endsWith(printPrompt));
+  if (action === "task" || !text || text.startsWith("/")) {
     const intro = text ? "" : "Я понимаю только текст. ";
-    await telegram(env, "sendMessage", { chat_id: chat, text: intro + helpText });
+    if (!text && isPrintTask) return askWhatToPrint(chat, env, intro);
+    await telegram(env, "sendMessage", { chat_id: chat, text: intro + helpText, reply_markup: keyboard });
     return;
   }
+  if (isPrintTask) return addPrintTask(message, text, env, origin);
   await telegram(env, "sendMessage", {
     chat_id: chat,
     text: "Когда нужно сделать?",
@@ -112,11 +151,116 @@ async function onMessage(message, env) {
         [button("today"), button("tomorrow")],
         [button("this_week"), button("next_week")],
         [button("later"), button("overdue")],
-        [button("print")],
         [{ text: "Отмена", callback_data: cancelChoice }],
       ],
     },
   });
+}
+
+function askWhatToPrint(chat, env, intro = "") {
+  return telegram(env, "sendMessage", {
+    chat_id: chat,
+    text: intro + printPrompt,
+    reply_markup: { force_reply: true, input_field_placeholder: "Что напечатать?" },
+  });
+}
+
+async function addPrintTask(message, text, env, origin) {
+  const chat = message.chat.id;
+  let title;
+  try {
+    title = await addTask(env, origin, chat, message.message_id, text, "print");
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Unknown error");
+    await askWhatToPrint(chat, env, "Не получилось сохранить, попробуйте чуть позже. ");
+    return;
+  }
+  await settle([
+    // Brings the buttons back: the prompt has replaced them.
+    telegram(env, "sendMessage", { chat_id: chat, text: addedText(title, "print"), reply_markup: keyboard }),
+    tellOwner(env, message.from, title, "print"),
+  ]);
+}
+
+async function sendStatus(chat, env) {
+  let text;
+  try {
+    text = statusText(await readReport(env), new Date());
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Unknown error");
+    text = "Не получилось посмотреть статус. Попробуйте чуть позже.";
+  }
+  await telegram(env, "sendMessage", { chat_id: chat, text, link_preview_options: { is_disabled: true }, reply_markup: keyboard });
+}
+
+/** `list` is the report from src/lib/report.ts, or null if there is none yet. */
+function statusText(list, now) {
+  if (!list) return "Статусов пока нет. Они появятся после следующей новой задачи, когда планировщик откроют.";
+  const oldest = now.getTime() - doneDays * 24 * 60 * 60 * 1000;
+  const open = list.tasks.filter((task) => !task.completedAt);
+  const done = list.tasks
+    .filter((task) => task.completedAt && Date.parse(task.completedAt) >= oldest)
+    .sort((a, b) => b.completedAt.localeCompare(a.completedAt));
+  return [
+    ...section("Открытые", open, (task) => dueName(task.horizon)),
+    "",
+    ...section("Закрытые за 2 недели", done, (task) => localTime(task.completedAt, { day: "2-digit", month: "2-digit" })),
+    "",
+    `Данные на ${localTime(list.updatedAt, { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}. Новые задачи появятся здесь, когда планировщик откроют.`,
+  ].join("\n");
+}
+
+function section(name, tasks, details) {
+  if (!tasks.length) return [`${name}: нет`];
+  const lines = [];
+  let length = 0;
+  for (const task of tasks) {
+    const title = task.title.length > longestTitle ? `${task.title.slice(0, longestTitle)}…` : task.title;
+    const line = `• ${title} — ${details(task)}`;
+    length += line.length + 1;
+    if (length > longestList / 2) break;
+    lines.push(line);
+  }
+  if (lines.length < tasks.length) lines.push(`…и ещё ${tasks.length - lines.length}`);
+  return [`${name} (${tasks.length}):`, ...lines];
+}
+
+function localTime(value, parts) {
+  return new Intl.DateTimeFormat("ru-RU", { timeZone, ...parts }).format(new Date(value));
+}
+
+function dueName(choice) {
+  return choice === "print" ? choices.print : (choices[choice] ?? "").toLowerCase();
+}
+
+function addedText(title, choice) {
+  return `Добавлено ✅\n${title}\n${dueText(choice)}`;
+}
+
+function dueText(choice) {
+  return choice === "print" ? "Раздел: 3D-печать" : `Срок: ${dueName(choice)}`;
+}
+
+function tellOwner(env, sender, title, choice) {
+  return telegram(env, "sendMessage", { chat_id: env.OWNER_ID, text: `Новая задача от ${sender.first_name}:\n${title}\n${dueText(choice)}` });
+}
+
+/** For messages sent after a task is saved: problems with them must not look like a failure. */
+async function settle(messages) {
+  for (const result of await Promise.allSettled(messages)) {
+    if (result.status === "rejected") console.error(result.reason.message);
+  }
+}
+
+/** Puts a task into the inbox and returns its title. */
+async function addTask(env, origin, chat, messageId, text, choice) {
+  const letter = {
+    ...createLetter(text, choice, new Date()),
+    receipt: `${origin}/done#${await createTicket(env, chat, messageId)}`,
+    reportKey: toBase64(await reportKey(env)),
+  };
+  await putIntoInbox(env, `${chat}/${messageId}`, letter);
+  return letter.title;
 }
 
 function button(choice) {
@@ -146,27 +290,19 @@ async function onChoice(query, env, origin) {
     return;
   }
 
-  const letter = {
-    ...createLetter(text, query.data, new Date()),
-    receipt: `${origin}/done#${await createTicket(env, question.chat.id, source.message_id)}`,
-  };
+  let title;
   try {
-    await putIntoInbox(env, `${question.chat.id}/${source.message_id}`, letter);
+    title = await addTask(env, origin, question.chat.id, source.message_id, text, query.data);
   } catch (error) {
     console.error(error instanceof Error ? error.message : "Unknown error");
     await answer(env, query, "Не получилось сохранить. Нажмите кнопку ещё раз чуть позже.");
     return;
   }
-  // The task is saved: problems with the messages below must not look like a failure.
-  const due = query.data === "print" ? "Раздел: 3D-печать" : `Срок: ${choices[query.data].toLowerCase()}`;
-  const results = await Promise.allSettled([
-    telegram(env, "editMessageText", { ...place, text: `Добавлено ✅\n${letter.title}\n${due}` }),
+  await settle([
+    telegram(env, "editMessageText", { ...place, text: addedText(title, query.data) }),
     answer(env, query),
-    telegram(env, "sendMessage", { chat_id: env.OWNER_ID, text: `Новая задача от ${query.from.first_name}:\n${letter.title}\n${due}` }),
+    tellOwner(env, query.from, title, query.data),
   ]);
-  for (const result of results) {
-    if (result.status === "rejected") console.error(result.reason.message);
-  }
 }
 
 /**
@@ -265,21 +401,51 @@ async function putIntoInbox(env, source, letter) {
   // The same message always gets the same id: a button pressed twice does not add two tasks.
   const id = `tg-${(await hash(`${uid}/${source}`)).slice(0, 32)}`;
   const data = await sealLetter(uid, publicKey, id, letter);
+  await firestore(env, `users/${uid}/inbox?documentId=${id}`, 409, { // 409: already there
+    method: "POST",
+    body: JSON.stringify({ fields: { data: { stringValue: data } } }),
+  });
+}
+
+/** The report about the tasks from this bot, or null if FocusFlow has not made one yet. */
+async function readReport(env) {
+  const { uid } = readMailboxCode(env);
+  const response = await firestore(env, `users/${uid}/report/family`, 404);
+  if (response.status === 404) return null;
+  const bytes = fromBase64((await response.json()).fields.data.stringValue);
+  const key = await crypto.subtle.importKey("raw", await reportKey(env), "AES-GCM", false, ["decrypt"]);
+  let text;
+  try {
+    text = await crypto.subtle.decrypt(
+      { name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode(`${uid}/report`) },
+      key,
+      bytes.slice(12),
+    );
+  } catch {
+    return null; // Locked with the key of an old token: the next task brings the new key.
+  }
+  return JSON.parse(new TextDecoder().decode(text));
+}
+
+/** Locks the report. Made from the token, so it is not one more setting; every task brings it to FocusFlow. */
+async function reportKey(env) {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`focusflow-report/${env.BOT_TOKEN}`)));
+}
+
+/** Throws unless the request succeeded or was answered with `expectedStatus`. */
+async function firestore(env, path, expectedStatus, options = {}) {
   const token = session && session.expires > Date.now() ? session.token : await signIn(env);
-  const response = await fetch(
-    `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/users/${uid}/inbox?documentId=${id}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ fields: { data: { stringValue: data } } }),
-    },
-  );
-  if (response.ok || response.status === 409) return; // 409: already there
+  const response = await fetch(`https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/${path}`, {
+    ...options,
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+  });
+  if (response.ok || response.status === expectedStatus) return response;
   session = null;
   throw new Error(`Firestore: ${response.status}`);
 }
 
-// Encryption. The app opens the letters in src/lib/inbox.ts: the format must stay the same in both places.
+// Encryption. The app opens the letters in src/lib/inbox.ts and makes the report in src/lib/report.ts:
+// the formats must stay the same in both places.
 
 function readMailboxCode(env) {
   const [uid, key] = env.MAILBOX_CODE.trim().split(".");
