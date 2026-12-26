@@ -1,4 +1,5 @@
 import { daysBetweenLocalDates, localDateKey, weeksBetweenLocalDates } from "./localDate";
+import { paused } from "./taskTimer";
 
 export const horizons = ["overdue", "today", "tomorrow", "this_week", "next_week", "later"] as const;
 export type Horizon = (typeof horizons)[number];
@@ -17,6 +18,12 @@ export type StoredTask = {
   sortOrder: number;
   flagColor: string | null;
   completedAt: string | null;
+  /** Optional estimate. Tasks created before estimates may miss this and the two timer fields. */
+  estimateMinutes?: number | null;
+  /** Time counted by the timer before its last start. */
+  spentSeconds?: number;
+  /** When the timer was started, or null while it is stopped. */
+  timerStartedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -101,7 +108,7 @@ export function viewPeople(doc: PlannerDocument): StoredPerson[] {
 
 export function addTask(
   doc: PlannerDocument,
-  input: { title: string; horizon: Horizon; list: TaskList },
+  input: { title: string; horizon: Horizon; list: TaskList; estimateMinutes?: number | null },
   now = new Date(),
 ): PlannerDocument {
   const title = input.title.trim();
@@ -119,6 +126,9 @@ export function addTask(
     sortOrder: nextSortOrder(doc.tasks),
     flagColor: null,
     completedAt: null,
+    estimateMinutes: input.estimateMinutes ?? null,
+    spentSeconds: 0,
+    timerStartedAt: null,
     createdAt: stamp,
     updatedAt: stamp,
   };
@@ -126,10 +136,11 @@ export function addTask(
 }
 
 export function patchTask(doc: PlannerDocument, id: string, patch: Partial<StoredTask>, now = new Date()): PlannerDocument {
-  const existing = doc.tasks.find((task) => task.id === id);
-  if (!existing) throw new Error("Task not found.");
+  const found = doc.tasks.find((task) => task.id === id);
+  if (!found) throw new Error("Task not found.");
+  const horizonChanged = patch.horizon !== undefined && patch.horizon !== found.horizon;
+  const existing = patch.status === "done" ? paused(found, now) : horizonChanged ? putAside(found, patch.horizon!, now) : found;
   const status = patch.status ?? existing.status;
-  const horizonChanged = patch.horizon !== undefined && patch.horizon !== existing.horizon;
   const stamp = now.toISOString();
   const next: StoredTask = {
     ...existing,
@@ -138,11 +149,19 @@ export function patchTask(doc: PlannerDocument, id: string, patch: Partial<Store
     status,
     horizon: patch.horizon ?? existing.horizon,
     flagColor: patch.flagColor === undefined ? existing.flagColor : patch.flagColor,
+    estimateMinutes: patch.estimateMinutes === undefined ? existing.estimateMinutes : patch.estimateMinutes,
     sortOrder: horizonChanged ? nextSortOrder(doc.tasks) : existing.sortOrder,
     updatedAt: stamp,
     completedAt: status === "done" ? (existing.completedAt ?? stamp) : null,
   };
   return { ...doc, tasks: doc.tasks.map((task) => (task.id === id ? next : task)) };
+}
+
+/** A task moved to another day is no longer the current one, and its timer stops. */
+function putAside(task: StoredTask, horizon: Horizon, now: Date): StoredTask {
+  if (horizon === "today" || horizon === "overdue") return task;
+  const stopped = paused(task, now);
+  return stopped.status === "in_progress" ? { ...stopped, status: "planned" } : stopped;
 }
 
 export function deleteTask(doc: PlannerDocument, id: string): PlannerDocument {
@@ -158,7 +177,7 @@ export function reorderTasks(
   let tasks = doc.tasks;
   if (change) {
     const stamp = now.toISOString();
-    tasks = tasks.map((task) => (task.id === change.movedId ? { ...task, horizon: change.horizon, updatedAt: stamp } : task));
+    tasks = tasks.map((task) => (task.id === change.movedId ? { ...putAside(task, change.horizon, now), horizon: change.horizon, updatedAt: stamp } : task));
   }
   return { ...doc, tasks: assignOrder(tasks, ids) };
 }

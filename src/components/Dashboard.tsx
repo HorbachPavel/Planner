@@ -4,11 +4,15 @@ import {
   Check,
   ChevronsDown,
   ChevronsUp,
+  Clock,
   GripVertical,
   Eye,
   EyeOff,
+  Pause,
   Pin,
+  Play,
   Plus,
+  RotateCcw,
   RotateCw,
   Sparkles,
   Trash2,
@@ -18,8 +22,10 @@ import {
 import { DragEvent, FormEvent, KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { defaultTab, tabResetAfterMs } from "@/lib/defaultTab";
 import { formatCompletedAt, sortByCompletedAtDesc } from "@/lib/doneTasks";
+import { estimateChoices, formatMinutes, splitEstimate } from "@/lib/estimate";
 import { applyNoteEnter, prefixFirstNoteLine } from "@/lib/noteList";
 import { nextTaskFlagColor } from "@/lib/taskFlags";
+import { extraMinutes, hasTimer, isRunning, timerView } from "@/lib/taskTimer";
 import { AccountPanel } from "@/components/AccountPanel";
 import { usePlanner } from "@/components/PlannerProvider";
 import { hasFinePointer, startTouchReorder } from "@/lib/touchReorder";
@@ -40,6 +46,8 @@ const horizons: Array<[Horizon, string]> = [
 ];
 
 const deleteOption = "__delete";
+const startOption = "__start";
+const timerTickMs = 5000;
 const peopleExpandedKey = "focusflow.peopleExpanded";
 const demoKey = "focusflow.demo";
 const offlineNoticeDelayMs = 5000;
@@ -170,11 +178,20 @@ export function Dashboard() {
     }
   }
 
+  async function timerAction(action: "startTimer" | "pauseTimer" | "resetTimer" | "extendEstimate", id: string) {
+    try {
+      await planner[action](id);
+    } catch (error) {
+      setToast(error instanceof Error ? error.message : "Couldn’t update the timer.");
+    }
+  }
+  const startTimer = (id: string) => timerAction("startTimer", id);
+
   const listed = tab === "discuss" ? [] : tasks.filter((task) => task.list === tab);
   const active = listed.filter((task) => !["done", "archived"].includes(task.status));
   const fromFamily = listed.filter((task) => task.origin === "family");
   const own = listed.filter((task) => task.origin !== "family");
-  const focus = active.find((task) => task.status === "in_progress") ?? active[0];
+  const focus = active.find(isRunning) ?? active.find((task) => task.status === "in_progress") ?? active[0];
 
   return (
     <main className={`compactShell ${demo ? "demoMode" : ""}`}>
@@ -204,14 +221,20 @@ export function Dashboard() {
               <div className="compactFocus">
                 <span><Sparkles size={13} /> Now</span>
                 <strong>{focus.title}</strong>
+                {!hasTimer(focus) && (
+                  <button className="startButton" onClick={() => startTimer(focus.id)}><Play size={13} /> Start</button>
+                )}
                 <button onClick={() => patchTask(focus.id, { status: "done" })}><Check size={14} /> Done</button>
+                {hasTimer(focus) && (
+                  <FocusTimer key={`${focus.id}/${focus.timerStartedAt}`} task={focus} onAction={timerAction} />
+                )}
               </div>
             )}
             {tab === "personal" && inboxProblem && <div className="inboxProblem" role="status">{inboxProblem}</div>}
             {fromFamily.length > 0 && (
-              <CompactTaskList key={`${tab}/family`} title="From family" tasks={fromFamily} demo={demo} onPatch={patchTask} onDelete={deleteTask} onReorder={reorderTaskList} />
+              <CompactTaskList key={`${tab}/family`} title="From family" tasks={fromFamily} demo={demo} onPatch={patchTask} onStart={startTimer} onDelete={deleteTask} onReorder={reorderTaskList} />
             )}
-            <CompactTaskList key={tab} title="Tasks" tasks={own} demo={demo} onPatch={patchTask} onDelete={deleteTask} onReorder={reorderTaskList} />
+            <CompactTaskList key={tab} title="Tasks" tasks={own} demo={demo} onPatch={patchTask} onStart={startTimer} onDelete={deleteTask} onReorder={reorderTaskList} />
           </div>
         )
       )}
@@ -245,6 +268,50 @@ export function Dashboard() {
   );
 }
 
+/** The second line of the "Now" card: how much time is left, and the timer buttons. */
+function FocusTimer({
+  task,
+  onAction,
+}: {
+  task: Task;
+  onAction: (action: "startTimer" | "pauseTimer" | "resetTimer" | "extendEstimate", id: string) => Promise<void>;
+}) {
+  const [now, setNow] = useState(() => Date.now());
+  const running = isRunning(task);
+  useEffect(() => {
+    if (!running) return;
+    const tick = () => setNow(Date.now());
+    const timer = window.setInterval(tick, timerTickMs);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [running]);
+  const { text, progress, over } = timerView(task, now);
+  return (
+    <div className={`focusTimer ${over ? "over" : ""} ${running ? "" : "paused"}`}>
+      <span className="timerText" role="timer">{text}</span>
+      <span className="timerTrack" aria-hidden="true">
+        {progress !== null && <span style={{ width: `${progress * 100}%` }} />}
+      </span>
+      {task.estimateMinutes ? (
+        <button onClick={() => onAction("extendEstimate", task.id)} title="Add time to the estimate">+{extraMinutes} min</button>
+      ) : null}
+      <button
+        onClick={() => onAction(running ? "pauseTimer" : "startTimer", task.id)}
+        aria-label={running ? "Pause the timer" : "Continue the timer"}
+        title={running ? "Pause" : "Continue"}
+      >
+        {running ? <Pause size={14} /> : <Play size={14} />}
+      </button>
+      <button onClick={() => onAction("resetTimer", task.id)} aria-label="Reset the timer" title="Reset the timer">
+        <RotateCcw size={14} />
+      </button>
+    </div>
+  );
+}
+
 function QuickCapture({
   list,
   onCreated,
@@ -257,11 +324,12 @@ function QuickCapture({
   const planner = usePlanner();
   const [title, setTitle] = useState("");
   const [horizon, setHorizon] = useState<Horizon>("today");
+  const captured = splitEstimate(title);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!title.trim()) return;
     try {
-      await planner.createTask({ title, horizon, list });
+      await planner.createTask({ ...captured, horizon, list });
     } catch (error) {
       return onError(error instanceof Error ? error.message : "Couldn’t create the task.");
     }
@@ -285,7 +353,9 @@ function QuickCapture({
         onChange={(event) => setTitle(event.target.value)}
         placeholder="Capture a task and clear your head…"
         aria-label="New task"
+        title="Add an estimate at the end if you like: 30m, 1h, 1h 30m"
       />
+      {captured.estimateMinutes && <span className="capturedEstimate">{formatMinutes(captured.estimateMinutes)}</span>}
       <select
         value={horizon}
         onChange={(event) => setHorizon(event.target.value as Horizon)}
@@ -304,6 +374,7 @@ function CompactTaskList({
   tasks,
   demo,
   onPatch,
+  onStart,
   onDelete,
   onReorder,
 }: {
@@ -311,6 +382,7 @@ function CompactTaskList({
   tasks: Task[];
   demo: boolean;
   onPatch: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onStart: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onReorder: (ids: string[], change?: { movedId: string; horizon: Horizon }) => Promise<void>;
 }) {
@@ -364,6 +436,7 @@ function CompactTaskList({
         dropAfter={filter !== "done" && index === visible.length - 1 && dropIndex === visible.length}
         demo={demo}
         onPatch={onPatch}
+        onStart={onStart}
         onDelete={onDelete}
         onToggleFlag={() => {
           void onPatch(task.id, {
@@ -401,7 +474,10 @@ function CompactTaskList({
         {visible.length ? (
           filter === "done" ? visible.map((task, index) => renderRow(task, index)) : groups.map((group) => (
             <div className={`horizonGroup group-${group.horizon}`} key={group.horizon}>
-              <div className="horizonLabel">{horizons.find(([value]) => value === group.horizon)?.[1]}</div>
+              <div className="horizonLabel">
+                {horizons.find(([value]) => value === group.horizon)?.[1]}
+                <GroupEstimate tasks={group.entries.map(({ task }) => task)} />
+              </div>
               {group.entries.map(({ task, index }) => renderRow(task, index))}
             </div>
           ))
@@ -725,6 +801,40 @@ function PersonEditor({
   );
 }
 
+/** The sum of the estimates in a group, or nothing if no task has one. */
+function GroupEstimate({ tasks }: { tasks: Task[] }) {
+  const estimated = tasks.filter((task) => task.estimateMinutes);
+  if (!estimated.length) return null;
+  const total = estimated.reduce((sum, task) => sum + (task.estimateMinutes ?? 0), 0);
+  return (
+    <span className="groupEstimate" title={`${estimated.length} of ${tasks.length} tasks have an estimate`}>
+      {" · "}{formatMinutes(total)}
+    </span>
+  );
+}
+
+/** A small label with an invisible list over it, so it takes no more room than its text. */
+function EstimateChip({ task, onPatch }: { task: Task; onPatch: (id: string, patch: Record<string, unknown>) => Promise<void> }) {
+  const current = task.estimateMinutes ?? 0;
+  const choices = !current || estimateChoices.includes(current)
+    ? estimateChoices
+    : [...estimateChoices, current].sort((a, b) => a - b);
+  return (
+    <span className={`estimateChip ${current ? "" : "unset"} ${isRunning(task) ? "running" : ""}`} title="Estimate">
+      {current ? formatMinutes(current) : <Clock size={14} />}
+      <select
+        value={current}
+        onChange={(event) => void onPatch(task.id, { estimateMinutes: Number(event.target.value) || null })}
+        onDragStart={(event) => event.preventDefault()}
+        aria-label="Estimate"
+      >
+        <option value={0}>No estimate</option>
+        {choices.map((minutes) => <option key={minutes} value={minutes}>{formatMinutes(minutes)}</option>)}
+      </select>
+    </span>
+  );
+}
+
 function TaskEditor({
   task,
   onPatch,
@@ -738,6 +848,14 @@ function TaskEditor({
   if (savedTitle !== task.title) {
     setSavedTitle(task.title);
     if (title === savedTitle) setTitle(task.title);
+  }
+
+  // "30m" added at the end of the title becomes the estimate, like in the field for new tasks.
+  function saveTitle() {
+    if (!title.trim() || title === task.title) return;
+    const next = splitEstimate(title);
+    setTitle(next.title);
+    void onPatch(task.id, next.estimateMinutes ? next : { title: next.title });
   }
 
   useLayoutEffect(() => {
@@ -767,7 +885,7 @@ function TaskEditor({
           onKeyDown={(event) => {
             if (event.key === "Enter") event.preventDefault();
           }}
-          onBlur={() => title.trim() && title !== task.title && void onPatch(task.id, { title })}
+          onBlur={saveTitle}
         />
       </div>
     </div>
@@ -782,6 +900,7 @@ function TaskRow({
   dropAfter,
   demo,
   onPatch,
+  onStart,
   onDelete,
   onToggleFlag,
   onDragStart,
@@ -797,6 +916,7 @@ function TaskRow({
   dropAfter: boolean;
   demo: boolean;
   onPatch: (id: string, patch: Record<string, unknown>) => Promise<void>;
+  onStart: (id: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onToggleFlag: () => void;
   onDragStart: () => void;
@@ -861,11 +981,16 @@ function TaskRow({
           {formatCompletedAt(task.completedAt)}
         </time>
       )}
+      {task.status !== "done" && <EstimateChip task={task} onPatch={onPatch} />}
       <select
         className={`horizon horizon-${task.horizon}`}
         value={task.horizon}
         onChange={(event) => {
           const value = event.target.value;
+          if (value === startOption) {
+            void onStart(task.id);
+            return;
+          }
           if (value !== deleteOption) {
             void onPatch(task.id, { horizon: value });
             return;
@@ -879,6 +1004,7 @@ function TaskRow({
       >
         {horizons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         <option disabled>──────</option>
+        {task.status !== "done" && !isRunning(task) && <option value={startOption}>Start timer</option>}
         <option value={deleteOption}>Delete task…</option>
       </select>
       <button

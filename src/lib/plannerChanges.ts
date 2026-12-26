@@ -1,4 +1,5 @@
 import { emptyDocument, rollHorizons, type PlannerDocument, type StoredPerson, type StoredTask } from "./plannerDocument";
+import { withoutRunningTimers } from "./taskTimer";
 
 // Only what was really changed is sent to the storage (for example one title of one task).
 // So a change made on the phone does not overwrite other changes made on the laptop.
@@ -108,7 +109,8 @@ export function decodeStored(data: unknown): PlannerDocument {
 
 const taskDefaults: Partial<StoredTask> = {
   title: "", notes: "", status: "planned", horizon: "later", list: "work",
-  sortOrder: 0, flagColor: null, completedAt: null, createdAt: "", updatedAt: "",
+  sortOrder: 0, flagColor: null, completedAt: null,
+  estimateMinutes: null, spentSeconds: 0, timerStartedAt: null, createdAt: "", updatedAt: "",
 };
 
 const personDefaults: Partial<StoredPerson> = {
@@ -128,7 +130,7 @@ export function importDocument(
   now = new Date(),
 ): { document: PlannerDocument; added: number } {
   // The old list may be a few days behind: move its due dates to today first.
-  const source = rollHorizons(imported, now).document;
+  const source = rollHorizons(withoutRunningTimers(imported), now).document;
   const tasks = missingItems(doc.tasks, source.tasks);
   const people = missingItems(doc.people, source.people);
   return {

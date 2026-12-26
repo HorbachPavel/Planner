@@ -27,6 +27,7 @@ import {
   type TaskList,
 } from "@/lib/plannerDocument";
 import { createPlannerSync, type SyncState } from "@/lib/plannerSync";
+import { extendEstimate, pauseTimer, resetTimer, startTimer, withoutRunningTimers } from "@/lib/taskTimer";
 
 const signOutWaitMs = 3000;
 
@@ -42,9 +43,14 @@ type PlannerClient = {
   saveError: string;
   clearSaveError: () => void;
   load: () => Promise<void>;
-  createTask: (input: { title: string; horizon: Horizon; list: TaskList }) => Promise<void>;
+  createTask: (input: { title: string; horizon: Horizon; list: TaskList; estimateMinutes?: number | null }) => Promise<void>;
   patchTask: (id: string, patch: Partial<StoredTask>) => Promise<void>;
   deleteTask: (id: string) => Promise<void>;
+  /** Starts the timer of a task and stops any other one. */
+  startTimer: (id: string) => Promise<void>;
+  pauseTimer: (id: string) => Promise<void>;
+  resetTimer: (id: string) => Promise<void>;
+  extendEstimate: (id: string) => Promise<void>;
   reorderTasks: (ids: string[], change?: { movedId: string; horizon: Horizon }) => Promise<void>;
   createPerson: (name: string) => Promise<void>;
   patchPerson: (id: string, patch: Partial<Pick<StoredPerson, "name" | "topics" | "pinned">>) => Promise<void>;
@@ -122,9 +128,13 @@ function PlannerProvider({
 
   const client = useMemo(() => ({
     load: sync.load,
-    createTask: (input: { title: string; horizon: Horizon; list: TaskList }) => sync.change((doc) => addTask(doc, input)),
+    createTask: (input: { title: string; horizon: Horizon; list: TaskList; estimateMinutes?: number | null }) => sync.change((doc) => addTask(doc, input)),
     patchTask: (id: string, patch: Partial<StoredTask>) => sync.change((doc) => patchTask(doc, id, patch)),
     deleteTask: (id: string) => sync.change((doc) => deleteTask(doc, id)),
+    startTimer: (id: string) => sync.change((doc) => startTimer(doc, id)),
+    pauseTimer: (id: string) => sync.change((doc) => pauseTimer(doc, id)),
+    resetTimer: (id: string) => sync.change((doc) => resetTimer(doc, id)),
+    extendEstimate: (id: string) => sync.change((doc) => extendEstimate(doc, id)),
     reorderTasks: (ids: string[], moved?: { movedId: string; horizon: Horizon }) => sync.change((doc) => reorderTasks(doc, ids, moved)),
     createPerson: (name: string) => sync.change((doc) => addPerson(doc, name)),
     patchPerson: (id: string, patch: Partial<Pick<StoredPerson, "name" | "topics" | "pinned">>) => sync.change((doc) => patchPerson(doc, id, patch)),
@@ -148,7 +158,7 @@ function PlannerProvider({
     restoreBackup: async (backup: PlannerDocument) => {
       if (!sync.isReady()) throw new Error("The list is not loaded yet. Check the internet connection.");
       await backups.saveCurrent();
-      await sync.change(() => rollHorizons(backup).document);
+      await sync.change(() => rollHorizons(withoutRunningTimers(backup)).document);
     },
     newRecoveryCode: async () => {
       let code = "";
