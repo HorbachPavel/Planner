@@ -236,6 +236,7 @@ button:disabled { opacity: .55; cursor: wait; }
 .horizonGroup.group-this_week { border-left-color: #6a9b84; }
 .horizonGroup.group-next_week { border-left-color: #b7c4bc; }
 .horizonGroup.group-later { border-left-color: #c9d3ce; }
+.horizonGroup.group-print { border-left-color: #8a86b8; }
 .horizonGroup.group-overdue .horizonLabel { color: #a15b54; }
 .horizonGroup.group-today .horizonLabel { color: #9a7340; }
 .horizonGroup.group-tomorrow .horizonLabel,
@@ -292,6 +293,8 @@ button:disabled { opacity: .55; cursor: wait; }
 .horizon-today { color: #8b642d; }
 .horizon-tomorrow, .horizon-this_week { color: #386c5a; }
 .horizon-next_week, .horizon-later, .horizon-none { color: #68736d; }
+.horizon-print { color: #625d96; }
+.familyMark { flex: none; color: #d0587e; fill: currentColor; }
 .compactTaskList button.small { min-height: 25px; padding: 3px 6px; border-radius: 6px; font-size: 9px; }
 .miniEmpty { padding: 18px 6px; color: var(--muted); font-size: 11px; text-align: center; }
 .iconButton { display: grid; place-items: center; min-width: 26px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: white; color: var(--accent); }

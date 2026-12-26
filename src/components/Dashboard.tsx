@@ -6,6 +6,7 @@ import {
   ChevronsUp,
   Clock,
   GripVertical,
+  Heart,
   Eye,
   EyeOff,
   Pause,
@@ -43,7 +44,13 @@ const horizons: Array<[Horizon, string]> = [
   ["this_week", "This week"],
   ["next_week", "Next week"],
   ["later", "Later"],
+  ["print", "3D Print"],
 ];
+
+/** The choices in the due-date lists: "3D Print" is offered only on the Personal tab. */
+function horizonsFor(list: TaskList) {
+  return list === "personal" ? horizons : horizons.filter(([value]) => value !== "print");
+}
 
 const deleteOption = "__delete";
 const startOption = "__start";
@@ -189,9 +196,13 @@ export function Dashboard() {
 
   const listed = tab === "discuss" ? [] : tasks.filter((task) => task.list === tab);
   const active = listed.filter((task) => !["done", "archived"].includes(task.status));
-  const fromFamily = listed.filter((task) => task.origin === "family");
-  const own = listed.filter((task) => task.origin !== "family");
-  const focus = active.find(isRunning) ?? active.find((task) => task.status === "in_progress") ?? active[0];
+  const toPrint = listed.filter((task) => task.horizon === "print");
+  const dated = listed.filter((task) => task.horizon !== "print");
+  const fromFamily = dated.filter((task) => task.origin === "family");
+  const own = dated.filter((task) => task.origin !== "family");
+  // The print queue has no estimates and no timer, and never becomes the current task.
+  const current = active.filter((task) => task.horizon !== "print");
+  const focus = current.find(isRunning) ?? current.find((task) => task.status === "in_progress") ?? current[0];
 
   return (
     <main className={`compactShell ${demo ? "demoMode" : ""}`}>
@@ -235,6 +246,9 @@ export function Dashboard() {
               <CompactTaskList key={`${tab}/family`} title="From family" tasks={fromFamily} demo={demo} onPatch={patchTask} onStart={startTimer} onDelete={deleteTask} onReorder={reorderTaskList} />
             )}
             <CompactTaskList key={tab} title="Tasks" tasks={own} demo={demo} onPatch={patchTask} onStart={startTimer} onDelete={deleteTask} onReorder={reorderTaskList} />
+            {toPrint.length > 0 && (
+              <CompactTaskList key={`${tab}/print`} title="3D Print" tasks={toPrint} demo={demo} onPatch={patchTask} onStart={startTimer} onDelete={deleteTask} onReorder={reorderTaskList} />
+            )}
           </div>
         )
       )}
@@ -324,7 +338,8 @@ function QuickCapture({
   const planner = usePlanner();
   const [title, setTitle] = useState("");
   const [horizon, setHorizon] = useState<Horizon>("today");
-  const captured = splitEstimate(title);
+  const captured = horizon === "print" ? { title, estimateMinutes: null } : splitEstimate(title);
+  const choices = horizonsFor(list);
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (!title.trim()) return;
@@ -340,10 +355,11 @@ function QuickCapture({
   function onShortcut(event: KeyboardEvent<HTMLFormElement>) {
     if (event.altKey || event.shiftKey || event.repeat) return;
     if (!event.metaKey && !event.ctrlKey) return;
-    const match = /^Digit([1-6])$/.exec(event.code);
-    if (!match) return;
+    const match = /^Digit([1-9])$/.exec(event.code);
+    const choice = match && choices[Number(match[1]) - 1];
+    if (!choice) return;
     event.preventDefault();
-    setHorizon(horizons[Number(match[1]) - 1][0]);
+    setHorizon(choice[0]);
   }
   return (
     <form className="quickCapture" onSubmit={submit} onKeyDown={onShortcut}>
@@ -360,9 +376,9 @@ function QuickCapture({
         value={horizon}
         onChange={(event) => setHorizon(event.target.value as Horizon)}
         aria-label="Due date for the new task"
-        title="Control+1 Overdue, Control+2 Today, Control+3 Tomorrow, Control+4 This week, Control+5 Next week, Control+6 Later"
+        title={choices.map(([, label], index) => `Control+${index + 1} ${label}`).join(", ")}
       >
-        {horizons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
       <button type="submit" aria-label="Add task">Enter</button>
     </form>
@@ -474,10 +490,13 @@ function CompactTaskList({
         {visible.length ? (
           filter === "done" ? visible.map((task, index) => renderRow(task, index)) : groups.map((group) => (
             <div className={`horizonGroup group-${group.horizon}`} key={group.horizon}>
-              <div className="horizonLabel">
-                {horizons.find(([value]) => value === group.horizon)?.[1]}
-                <GroupEstimate tasks={group.entries.map(({ task }) => task)} />
-              </div>
+              {/* The print section has one group, already named by the section title. */}
+              {group.horizon !== "print" && (
+                <div className="horizonLabel">
+                  {horizons.find(([value]) => value === group.horizon)?.[1]}
+                  <GroupEstimate tasks={group.entries.map(({ task }) => task)} />
+                </div>
+              )}
               {group.entries.map(({ task, index }) => renderRow(task, index))}
             </div>
           ))
@@ -853,7 +872,7 @@ function TaskEditor({
   // "30m" added at the end of the title becomes the estimate, like in the field for new tasks.
   function saveTitle() {
     if (!title.trim() || title === task.title) return;
-    const next = splitEstimate(title);
+    const next = task.horizon === "print" ? { title, estimateMinutes: null } : splitEstimate(title);
     setTitle(next.title);
     void onPatch(task.id, next.estimateMinutes ? next : { title: next.title });
   }
@@ -976,12 +995,13 @@ function TaskRow({
         <GripVertical size={14} />
       </span>
       <TaskEditor task={task} onPatch={onPatch} />
+      {task.horizon === "print" && task.origin === "family" && <Heart className="familyMark" size={14} role="img" aria-label="From family" />}
       {task.status === "done" && task.completedAt && (
         <time className="completedAt" dateTime={task.completedAt}>
           {formatCompletedAt(task.completedAt)}
         </time>
       )}
-      {task.status !== "done" && <EstimateChip task={task} onPatch={onPatch} />}
+      {task.status !== "done" && task.horizon !== "print" && <EstimateChip task={task} onPatch={onPatch} />}
       <select
         className={`horizon horizon-${task.horizon}`}
         value={task.horizon}
@@ -1002,9 +1022,9 @@ function TaskRow({
         onDragStart={(event) => event.preventDefault()}
         aria-label="Due"
       >
-        {horizons.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        {horizonsFor(task.list).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
         <option disabled>──────</option>
-        {task.status !== "done" && !isRunning(task) && <option value={startOption}>Start timer</option>}
+        {task.status !== "done" && task.horizon !== "print" && !isRunning(task) && <option value={startOption}>Start timer</option>}
         <option value={deleteOption}>Delete task…</option>
       </select>
       <button

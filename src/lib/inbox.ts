@@ -1,6 +1,6 @@
 import { fromBase64, open, seal, toBase64, type DataKey } from "./keys";
 import { daysBetweenLocalDates } from "./localDate";
-import { horizons, nextSortOrder, rollHorizons, type Horizon, type StoredTask } from "./plannerDocument";
+import { horizons, rollHorizons, sortOrderFor, type Horizon, type StoredTask } from "./plannerDocument";
 
 // The inbox: tasks sent by the Telegram bot (see telegram-bot/worker.js).
 //
@@ -78,7 +78,7 @@ export function taskFromLetter(id: string, letter: Letter, rolloverDate: string 
     list: "personal",
     origin: "family",
     ...(letter.receipt ? { receipt: letter.receipt } : {}),
-    sortOrder: nextSortOrder(tasks),
+    sortOrder: sortOrderFor(letter.horizon, tasks),
     flagColor: null,
     completedAt: null,
     createdAt: letter.createdAt,

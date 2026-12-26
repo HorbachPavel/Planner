@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMailbox, mailboxCode, openMailbox, taskFromLetter } from "../src/lib/inbox";
 import { createKeys } from "../src/lib/keys";
+import { horizons } from "../src/lib/plannerDocument";
 import worker from "./worker.js";
 
 const uid = "pavel";
@@ -71,7 +72,9 @@ describe("telegram bot", () => {
     await send(message("Купить лампочки"));
     expect(calls).toHaveLength(1);
     expect(calls[0].body.reply_parameters).toEqual({ message_id: 5 });
-    expect(calls[0].body.reply_markup.inline_keyboard.flat().map((item) => item.callback_data)).toEqual(["today", "tomorrow", "week", "cancel"]);
+    expect(calls[0].body.reply_markup.inline_keyboard.flat().map((item) => item.callback_data)).toEqual([
+      "today", "tomorrow", "this_week", "next_week", "later", "overdue", "print", "cancel",
+    ]);
   });
 
   it("saves a locked task that the app can open, and tells the owner", async () => {
@@ -112,6 +115,13 @@ describe("telegram bot", () => {
     await send(choice("cancel"));
     await send(choice("today", ""));
     expect(saved()).toHaveLength(0);
+  });
+
+  it("asks to send the task again when a button of an older version is pressed", async () => {
+    const send = await connect();
+    await send(choice("week"));
+    expect(saved()).toHaveLength(0);
+    expect(calls.find((call) => call.method === "editMessageText").body.text).toContain("ещё раз");
   });
 
   it("ignores strangers and requests that are not from Telegram", async () => {
@@ -184,10 +194,8 @@ describe("due dates", () => {
 
   const at = (day, hour = 12) => new Date(Date.UTC(2026, 11, day, hour)); // 21 December 2026 is a Monday
 
-  it("“within a week” becomes next week from Friday on", async () => {
-    const result = [];
-    for (const day of [21, 22, 23, 24, 25, 26, 27]) result.push((await letterAt("week", at(day))).horizon);
-    expect(result).toEqual(["this_week", "this_week", "this_week", "this_week", "next_week", "next_week", "next_week"]);
+  it("sends due dates that the app knows", async () => {
+    for (const horizon of horizons) expect((await letterAt(horizon, at(21))).horizon).toBe(horizon);
   });
 
   it("uses the local day, not the UTC day", async () => {
@@ -199,7 +207,8 @@ describe("due dates", () => {
     expect(await task("today", 21, "2026-12-21")).toMatchObject({ id: "a", horizon: "today", list: "personal", origin: "family", sortOrder: -30 });
     expect((await task("today", 21, "2026-12-22")).horizon).toBe("overdue");
     expect((await task("tomorrow", 21, "2026-12-22")).horizon).toBe("today");
-    expect((await task("week", 26, "2026-12-28")).horizon).toBe("this_week");
+    expect((await task("next_week", 26, "2026-12-28")).horizon).toBe("this_week");
+    expect(await task("print", 21, "2027-01-15")).toMatchObject({ horizon: "print", list: "personal", origin: "family", sortOrder: -10 });
   });
 
   it("waits while the list is still at an earlier day", async () => {

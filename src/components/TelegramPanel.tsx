@@ -41,7 +41,7 @@ export function TelegramPanel({ onBack }: { onBack: () => void }) {
         <span />
       </div>
       <p className="authNote">
-        Tasks sent to your Telegram bot appear on the Personal tab, in “From family”.
+        Tasks sent to your Telegram bot appear on the Personal tab, in “From family” or “3D Print”.
         The bot can add tasks, but it can’t read your list. When you complete such a task, the bot tells the sender.
       </p>
       {code ? (

@@ -27,7 +27,7 @@ describe("week rollover", () => {
   // 2026-11-20 is a Friday, 2026-11-23 is a Monday.
   function rollWeek(from: Date, to: Date) {
     let doc = rollHorizons(emptyDocument(), from).document;
-    for (const horizon of ["this_week", "next_week", "later"] as Horizon[]) {
+    for (const horizon of ["this_week", "next_week", "later", "print"] as Horizon[]) {
       doc = addTask(doc, { title: horizon, horizon, list: "work" }, from);
     }
     const rolled = rollHorizons(doc, to).document;
@@ -36,25 +36,25 @@ describe("week rollover", () => {
 
   it("keeps week horizons within the same week", () => {
     expect(rollWeek(new Date(2026, 10, 23, 9), new Date(2026, 10, 29, 20))).toEqual({
-      this_week: "this_week", next_week: "next_week", later: "later",
+      this_week: "this_week", next_week: "next_week", later: "later", print: "print",
     });
   });
 
   it("moves next week to this week and this week to overdue on Monday", () => {
     expect(rollWeek(new Date(2026, 10, 20, 9), new Date(2026, 10, 23, 0, 5))).toEqual({
-      this_week: "overdue", next_week: "this_week", later: "later",
+      this_week: "overdue", next_week: "this_week", later: "later", print: "print",
     });
   });
 
   it("treats Sunday as the end of the week", () => {
     expect(rollWeek(new Date(2026, 10, 21, 9), new Date(2026, 10, 22, 9))).toEqual({
-      this_week: "this_week", next_week: "next_week", later: "later",
+      this_week: "this_week", next_week: "next_week", later: "later", print: "print",
     });
   });
 
   it("moves next week to overdue when a whole week was skipped", () => {
     expect(rollWeek(new Date(2026, 10, 20, 9), new Date(2026, 10, 30, 9))).toEqual({
-      this_week: "overdue", next_week: "overdue", later: "later",
+      this_week: "overdue", next_week: "overdue", later: "later", print: "print",
     });
   });
 });
@@ -72,6 +72,14 @@ describe("task lists", () => {
     doc = addTask(doc, { title: "Купить молоко", horizon: "today", list: "personal" });
     expect(() => addTask(doc, { title: "Купить молоко", horizon: "today", list: "personal" })).toThrow("already exists");
     expect(viewTasks(doc).filter((task) => task.list === "personal")).toHaveLength(1);
+  });
+
+  it("puts new and moved tasks last in the print queue", () => {
+    let doc = addTask(emptyDocument(), { title: "Ваза", horizon: "print", list: "personal" });
+    doc = addTask(doc, { title: "Крючок", horizon: "today", list: "personal" });
+    doc = addTask(doc, { title: "Лампа", horizon: "print", list: "personal" });
+    doc = patchTask(doc, doc.tasks[1].id, { horizon: "print" });
+    expect(viewTasks(doc).map((task) => task.title)).toEqual(["Ваза", "Лампа", "Крючок"]);
   });
 
   it("puts a new task and a changed horizon first in the group", () => {

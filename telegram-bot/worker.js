@@ -21,7 +21,16 @@ const timeZone = "Europe/Warsaw";
 
 const requiredSettings = ["BOT_TOKEN", "FIREBASE_PASSWORD", "FIREBASE_EMAIL", "MAILBOX_CODE", "FAMILY_IDS", "OWNER_ID"];
 
-const choices = { today: "Сегодня", tomorrow: "Завтра", week: "В течение недели" };
+// The names are the due dates of FocusFlow (`horizons` in src/lib/plannerDocument.ts).
+const choices = {
+  overdue: "Просрочено",
+  today: "Сегодня",
+  tomorrow: "Завтра",
+  this_week: "На этой неделе",
+  next_week: "На следующей неделе",
+  later: "Позже",
+  print: "3D-печать",
+};
 const cancelChoice = "cancel";
 
 const helpText = "Напишите задачу одним сообщением, а потом выберите срок кнопкой. Если строк несколько, первая станет названием, остальные — заметкой.";
@@ -101,7 +110,9 @@ async function onMessage(message, env) {
     reply_markup: {
       inline_keyboard: [
         [button("today"), button("tomorrow")],
-        [button("week")],
+        [button("this_week"), button("next_week")],
+        [button("later"), button("overdue")],
+        [button("print")],
         [{ text: "Отмена", callback_data: cancelChoice }],
       ],
     },
@@ -121,7 +132,12 @@ async function onChoice(query, env, origin) {
     await answer(env, query);
     return;
   }
-  if (!Object.hasOwn(choices, query.data)) return;
+  if (!Object.hasOwn(choices, query.data)) {
+    // A button sent by an older version of the bot.
+    await telegram(env, "editMessageText", { ...place, text: "Эти кнопки устарели. Пришлите задачу ещё раз." });
+    await answer(env, query);
+    return;
+  }
   const source = question.reply_to_message;
   const text = (source?.text ?? "").trim();
   if (!text) {
@@ -142,11 +158,11 @@ async function onChoice(query, env, origin) {
     return;
   }
   // The task is saved: problems with the messages below must not look like a failure.
-  const due = choices[query.data].toLowerCase();
+  const due = query.data === "print" ? "Раздел: 3D-печать" : `Срок: ${choices[query.data].toLowerCase()}`;
   const results = await Promise.allSettled([
-    telegram(env, "editMessageText", { ...place, text: `Добавлено ✅\n${letter.title}\nСрок: ${due}` }),
+    telegram(env, "editMessageText", { ...place, text: `Добавлено ✅\n${letter.title}\n${due}` }),
     answer(env, query),
-    telegram(env, "sendMessage", { chat_id: env.OWNER_ID, text: `Новая задача от ${query.from.first_name}:\n${letter.title}\nСрок: ${due}` }),
+    telegram(env, "sendMessage", { chat_id: env.OWNER_ID, text: `Новая задача от ${query.from.first_name}:\n${letter.title}\n${due}` }),
   ]);
   for (const result of results) {
     if (result.status === "rejected") console.error(result.reason.message);
@@ -196,19 +212,10 @@ function createLetter(text, choice, now) {
     version: 1,
     title: title.trim(),
     notes: rest.join("\n").trim(),
-    horizon: choice === "week" ? weekHorizon(date) : choice,
+    horizon: choice,
     date,
     createdAt: now.toISOString(),
   };
-}
-
-/**
- * In FocusFlow "This week" ends on Sunday. "Within a week" said on Friday, Saturday or Sunday
- * means the next one, otherwise the task would be overdue on Monday already.
- */
-function weekHorizon(date) {
-  const day = new Date(`${date}T12:00:00Z`).getUTCDay(); // Sunday is 0
-  return day === 0 || day >= 5 ? "next_week" : "this_week";
 }
 
 async function telegram(env, method, body) {

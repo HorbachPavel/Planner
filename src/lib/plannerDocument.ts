@@ -1,7 +1,8 @@
 import { daysBetweenLocalDates, localDateKey, weeksBetweenLocalDates } from "./localDate";
 import { paused } from "./taskTimer";
 
-export const horizons = ["overdue", "today", "tomorrow", "this_week", "next_week", "later"] as const;
+/** "print" is not a date: ideas for the 3D printer, kept in their own section of the Personal tab. */
+export const horizons = ["overdue", "today", "tomorrow", "this_week", "next_week", "later", "print"] as const;
 export type Horizon = (typeof horizons)[number];
 export type TaskList = "work" | "personal";
 export type TaskStatus = "planned" | "in_progress" | "blocked" | "done" | "archived";
@@ -57,6 +58,7 @@ const horizonRank: Record<Horizon, number> = {
   this_week: 3,
   next_week: 4,
   later: 5,
+  print: 6,
 };
 
 export function emptyDocument(): PlannerDocument {
@@ -127,7 +129,7 @@ export function addTask(
     status: "planned",
     horizon: input.horizon,
     list: input.list,
-    sortOrder: nextSortOrder(doc.tasks),
+    sortOrder: sortOrderFor(input.horizon, doc.tasks),
     flagColor: null,
     completedAt: null,
     estimateMinutes: input.estimateMinutes ?? null,
@@ -154,7 +156,7 @@ export function patchTask(doc: PlannerDocument, id: string, patch: Partial<Store
     horizon: patch.horizon ?? existing.horizon,
     flagColor: patch.flagColor === undefined ? existing.flagColor : patch.flagColor,
     estimateMinutes: patch.estimateMinutes === undefined ? existing.estimateMinutes : patch.estimateMinutes,
-    sortOrder: horizonChanged ? nextSortOrder(doc.tasks) : existing.sortOrder,
+    sortOrder: horizonChanged ? sortOrderFor(patch.horizon!, doc.tasks) : existing.sortOrder,
     updatedAt: stamp,
     completedAt: status === "done" ? (existing.completedAt ?? stamp) : null,
   };
@@ -238,6 +240,12 @@ export function reorderPeople(
     people = people.map((person) => (person.id === change.movedId ? { ...person, pinned: change.pinned, updatedAt: stamp } : person));
   }
   return { ...doc, people: assignOrder(people, ids) };
+}
+
+/** New tasks go first in their group, but the print section is a queue: there they go last. */
+export function sortOrderFor(horizon: Horizon, tasks: Array<{ sortOrder: number }>): number {
+  if (horizon !== "print") return nextSortOrder(tasks);
+  return tasks.length ? Math.max(...tasks.map((task) => task.sortOrder)) + 10 : 0;
 }
 
 export function nextSortOrder(items: Array<{ sortOrder: number }>): number {
